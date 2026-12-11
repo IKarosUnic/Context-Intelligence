@@ -327,3 +327,76 @@ export function startEntityIdFor(record: SourceRecord): string {
 }
 
 export { edgePrefix };
+
+export interface CausalStep {
+  fromId: string;
+  toId: string;
+  edgeType: Relationship["type"];
+  evidenceSourceId: string;
+  weight: number;
+  validFrom: string;
+  validTo?: string;
+}
+export interface BlastRadius {
+  triggerId: string;
+  affected: Array<{ entityId: string; workItemKey: string | null; depth: number; score: number; path: CausalStep[] }>;
+  totalScore: number;
+  activeCount: number;
+  byEdgeType: Record<string, number>;
+  truncated: boolean;
+  maxDepth: number;
+}
+export function edgeWeight(type: Relationship["type"]): number {
+  return (POLICY_V1.blastEdgeWeights as Record<string, number>)[type] ?? 0.35;
+}
+function causalNext(edge: Relationship, currentId: string, depth: number): string | null {
+  if (depth === 0 && currentId.startsWith("doc:")) {
+    return edge.fromId === currentId && edge.type === "documentsWorkItem" ? edge.toId : null;
+  }
+  if (edge.toId === currentId && edge.type === "dependsOn") return edge.fromId;
+  if (edge.fromId === currentId && edge.type === "blocks") return edge.toId;
+  if (depth > 0 && edge.fromId === currentId && edge.type === "documentsWorkItem") return edge.toId;
+  return null;
+}
+/** Bounded DFS multi-hop (default 5) with strict visitedPath cycle guard. Closed edges never traversed. */
+export function blastRadius(edges: Relationship[], startId: string, opts: { maxDepth?: number; maxNodes?: number; statuses?: ReadonlyMap<string, SourceRecord> } = {}): BlastRadius {
+  const maxDepth = Math.min(opts.maxDepth ?? POLICY_V1.maxBlastDepth, POLICY_V1.maxBlastDepth);
+  const maxNodes = opts.maxNodes ?? POLICY_V1.maxGraphNodes;
+  const decay = POLICY_V1.blastDecayPerHop;
+  const open = edges.filter(e => e.validTo === undefined).sort((a,b)=>(a.id<b.id?-1:1));
+  const best = new Map<string, BlastRadius["affected"][number]>();
+  const byEdgeType: Record<string, number> = {};
+  let truncated = false;
+  const walk = (currentId: string, depth: number, path: CausalStep[], visitedPath: ReadonlySet<string>, score: number) => {
+    if (depth >= maxDepth) { if (open.some(e=>causalNext(e,currentId,depth)!==null)) truncated = true; return; }
+    for (const edge of open) {
+      const nextId = causalNext(edge, currentId, depth);
+      if (!nextId || visitedPath.has(nextId)) continue;
+      if (best.size >= maxNodes && !best.has(nextId)) { truncated = true; continue; }
+      const w = edgeWeight(edge.type);
+      const stepScore = score * w * Math.pow(decay, depth);
+      const step: CausalStep = { fromId: edge.fromId, toId: edge.toId, edgeType: edge.type, evidenceSourceId: edge.evidenceSourceId, weight: w, validFrom: edge.validFrom, ...(edge.validTo?{validTo:edge.validTo}:{}) };
+      const newPath = [...path, step];
+      const prev = best.get(nextId);
+      if (!prev || stepScore > prev.score) {
+        best.set(nextId, { entityId: nextId, workItemKey: nextId.startsWith("work:") ? nextId.slice(5) : null, depth: depth+1, score: Math.round(stepScore*10000)/10000, path: newPath });
+      }
+      byEdgeType[edge.type] = (byEdgeType[edge.type] ?? 0) + 1;
+      walk(nextId, depth+1, newPath, new Set([...visitedPath, nextId]), stepScore);
+    }
+  };
+  walk(startId, 0, [], new Set([startId]), 1);
+  const affected = [...best.values()].sort((a,b)=> b.score-a.score || (a.entityId<b.entityId?-1:1));
+  const activeCount = affected.filter(a => {
+    if (!a.workItemKey) return true;
+    const rec = opts.statuses?.get(`jira:${a.workItemKey}`) ?? opts.statuses?.get(a.workItemKey);
+    return !rec || rec.statusCategory !== "done";
+  }).length;
+  return { triggerId: startId, affected, totalScore: Math.round(affected.reduce((s,a)=>s+a.score,0)*10000)/10000, activeCount, byEdgeType, truncated, maxDepth };
+}
+export function temporalDrift(issue: SourceRecord, documents: SourceRecord[], detectedAt: string) {
+  // Thin re-export shape for Rovo: delegate to rules implementation via dynamic import avoided - duplicate minimal check kept in rules; this helper computes delta facts only.
+  const startedAt = issue.startedAt ?? null;
+  return documents.filter(d=>d.kind==="confluencePage" && !d.deleted && d.bodyState==="present" && d.hasContent!==false && startedAt!==null && Date.parse(d.sourceUpdatedAt) > Date.parse(startedAt)).map(d=>({ workItemId: issue.id, documentId: d.id, startedAt: startedAt as string, documentUpdatedAt: d.sourceUpdatedAt, deltaMs: Date.parse(d.sourceUpdatedAt)-Date.parse(startedAt as string), detectedAt, evidenceIds: [issue.id, d.id] }));
+}
+

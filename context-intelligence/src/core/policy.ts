@@ -16,6 +16,24 @@ export const POLICY_V1 = {
   maxIssueLinks: 50,
   maxPagesPerIssue: 10,
   maxPropagationDepth: 2,
+  /** L2+: bounded multi-hop blast-radius walk. */
+  maxBlastDepth: 5,
+  maxCausalPaths: 50,
+  /** Per-hop attenuation applied on top of the semantic edge weight. */
+  blastDecayPerHop: 0.8,
+  /** Semantic weights by relationship type (L2 blast radius). */
+  blastEdgeWeights: {
+    blocks: 1.0,
+    dependsOn: 0.85,
+    documentsWorkItem: 0.85,
+    supersedes: 0.85,
+    ownedBy: 0.5,
+    memberOf: 0.5,
+    linksTo: 0.35,
+  },
+  /** Drift at or beyond this delta is high severity; below it, medium. */
+  temporalDriftHighMs: 86_400_000,
+  retentionBatchSize: 500,
   maxAffectedWorkItems: 50,
   maxGraphNodes: 200,
   maxGraphEdgesRead: 1_000,
@@ -56,7 +74,7 @@ export const POLICY_V1 = {
 
 export type Policy = typeof POLICY_V1;
 
-/** The eight entity types used by the slice. Leaves 12 of 20 free. */
+/** The nine entity types used by the slice. Leaves 11 of 20 free. */
 export const ENTITY_TYPES = [
   "ci-source",
   "ci-entity",
@@ -66,6 +84,7 @@ export const ENTITY_TYPES = [
   "ci-impact",
   "ci-assessment",
   "ci-audit",
+  "ci-profile",
 ] as const;
 
 export type EntityType = (typeof ENTITY_TYPES)[number];

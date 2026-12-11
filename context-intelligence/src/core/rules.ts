@@ -230,20 +230,11 @@ function brokenLinkGaps(ctx: RuleContext): ContextGap[] {
   return gaps;
 }
 
-const normLinkLabel = (s: string | null | undefined): string =>
-  (s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+import { classifyLink } from "./linkLabels";
 
-/** L1-B/L1-D: this issue depends on the linked issue, by exact literals; legacy exact names when labels are absent. */
+/** L1-B: this issue depends on the linked issue, by exact literals from the shared tables. */
 export function isClosedDependencyLink(link: IssueLinkRef): boolean {
-  const inw = normLinkLabel(link.inwardLabel);
-  const out = normLinkLabel(link.outwardLabel);
-  if (link.direction === "outward") {
-    if (out) return ["depends on", "depends"].includes(out);
-  } else if (link.direction === "inward") {
-    if (inw) return ["is blocked by", "blocked by"].includes(inw);
-  }
-  const name = normLinkLabel(link.type);
-  return (name === "depends on" && link.direction === "outward") || (name === "blocks" && link.direction === "inward");
+  return classifyLink(link).edgeType === "dependsOn";
 }
 
 function closedDependencyGaps(ctx: RuleContext): ContextGap[] {
@@ -300,12 +291,55 @@ function noOwnerGaps(ctx: RuleContext): ContextGap[] {
   return gap === null ? [] : [gap];
 }
 
+/**
+ * L2 temporal drift: started (In Progress or later per startedAt) before the
+ * latest verified update of a readable linked page. Needs BOTH timestamps:
+ * startedAt proves entry; document.sourceUpdatedAt proves the specification
+ * changed after it. updated/snippet alone never proves entry time.
+ */
+export function temporalDriftFindings(
+  issue: SourceRecord,
+  documents: SourceRecord[],
+  detectedAt: string,
+): ContextGap[] {
+  if (issue.statusCategory === null || issue.statusCategory === "new") return [];
+  const startedAt = issue.startedAt ?? null;
+  if (startedAt === null) return [];
+  const out: ContextGap[] = [];
+  for (const document of documents) {
+    if (document.kind !== "confluencePage" || document.deleted || document.bodyState !== "present") continue;
+    if (document.hasContent === false) continue;
+    const delta = millisBetween(startedAt, document.sourceUpdatedAt);
+    if (delta === null || delta <= 0) continue;
+    const gap = makeGap({
+      cloudId: issue.cloudId,
+      workItemId: issue.id,
+      gapType: "temporalDrift",
+      severity: delta >= POLICY_V1.temporalDriftHighMs ? "high" : "medium",
+      ruleId: "temporalDrift",
+      evidenceIds: [issue.id, document.id],
+      explanation:
+        `Work started ${startedAt} before linked page ${document.id} was updated ${document.sourceUpdatedAt} ` +
+        `(${Math.round(delta / 60000)} minutes later). Re-check the issue against the current page version.`,
+      detectedAt,
+    });
+    if (gap !== null) out.push(gap);
+  }
+  return out;
+}
+
+function temporalDriftGaps(ctx: RuleContext): ContextGap[] {
+  const readable = ctx.pages.filter((p) => p.access === "readable").map((p) => p.record);
+  return temporalDriftFindings(ctx.issue, readable, ctx.detectedAt);
+}
+
 export const RULE_IDS = [
   "outdatedDocument",
   "missingDocument",
   "brokenLink",
   "closedDependency",
   "noOwner",
+  "temporalDrift",
 ] as const;
 
 /** All rules, sorted deterministically. */
@@ -316,6 +350,7 @@ export function runRules(ctx: RuleContext): ContextGap[] {
     ...brokenLinkGaps(ctx),
     ...closedDependencyGaps(ctx),
     ...noOwnerGaps(ctx),
+    ...temporalDriftGaps(ctx),
   ];
 
   const unique = new Map<string, ContextGap>();
@@ -595,5 +630,6 @@ export function evidenceFromRecord(record: SourceRecord): EvidenceRef {
     sourceUpdatedAt: record.sourceUpdatedAt,
     snapshotVersion: record.snapshotVersion,
     excerpt: record.excerpt,
+    contentHash: record.contentHash,
   };
 }

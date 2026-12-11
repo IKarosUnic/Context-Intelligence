@@ -24,7 +24,11 @@ import {
 } from "../core/ingest";
 import { readReferencedPages } from "../core/pageReads";
 import { buildGraph } from "../core/graph";
-import { runRules } from "../core/rules";
+import { runRules, temporalDriftFindings } from "../core/rules";
+import { blastRadius, temporalDrift } from "../core/propagation";
+import { coalesceGaps } from "../core/relevance";
+import { unknownLinkLiteralTelemetry } from "../core/linkLabels";
+import { normaliseProfile, DEFAULT_PROFILE, type HumanProfile } from "../core/humanContext";
 import { buildIssueContextResponse, degradedResponse, type IssueContextResponse } from "../core/panel";
 import { classifyStatus, denialFor, type ReadOutcome, type ReasonCode } from "../core/authz";
 import { POLICY_V1 } from "../core/policy";
@@ -113,7 +117,7 @@ export async function loadIssueContext(
 
   const issueResult = await readJson(() =>
     user.requestJira(
-      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,assignee,issuetype,labels,updated,issuelinks`,
+      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,assignee,issuetype,labels,updated,issuelinks,statuscategorychangedate`,
     ),
   );
   if (issueResult.outcome !== "ok") {
@@ -257,6 +261,13 @@ export async function loadIssueContext(
     errorCode = "STORAGE_UNAVAILABLE";
   }
 
+  const driftFacts = temporalDrift(issueIngest.record, readable.map((x)=>x.record), nowIso);
+  const driftGaps = temporalDriftFindings(issueIngest.record, readable.map((x)=>x.record), nowIso);
+  const graphForBlast = buildGraph({ issue: issueIngest.record, pages: readable.map((page) => page.record), links: issueIngest.links, observedAt: nowIso }, cloudId);
+  const blast = blastRadius(graphForBlast.edges, `work:${issueKey.toUpperCase()}`);
+  const briefs = coalesceGaps(gaps, { blastScore: blast.totalScore, driftGapIds: new Set(driftGaps.map(g=>g.id)) });
+  let profile: HumanProfile | null = null;
+  try { const raw = accountId ? await repos.profiles.get(accountId) : null; profile = accountId ? normaliseProfile(raw ?? DEFAULT_PROFILE, cloudId, accountId, nowIso) : null; } catch { profile = null; }
   const response = buildIssueContextResponse({
     issue: issueIngest.record,
     pages: readable.map((page) => page.record),
@@ -267,7 +278,9 @@ export async function loadIssueContext(
     cloudId,
     lastCheckedAt,
     discoveryFailed,
-    descriptionUnavailable: issueIngest.descriptionState !== "present", // L1-A: derived; absent/unreadable blocks ready
+    descriptionUnavailable: issueIngest.descriptionState !== "present",
+    descriptionState: issueIngest.descriptionState,
+    briefs, blastRadius: blast, temporalDrift: driftFacts, profile, linkTelemetry: unknownLinkLiteralTelemetry(issueIngest.links),
     needsSpec: issueIngest.labels.includes(POLICY_V1.needsSpecLabel),
     ...(degradedReason === undefined ? {} : { degradedReason }),
     ...(errorCode === undefined ? {} : { errorCode }),

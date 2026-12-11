@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { HumanBar, CausalTracer, BriefGroups, SandboxPanel } from "./CausalPanel";
 import {
   currentIssueKey,
   fetchIssueContext,
@@ -42,6 +43,10 @@ export function ContextPanel() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
+  const [role, setRole] = useState("developer");
+  const [fam, setFam] = useState("working");
+  const [density, setDensity] = useState("brief-first");
+  const [profileOn, setProfileOn] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
@@ -155,6 +160,10 @@ export function ContextPanel() {
             </button>
           </section>
 
+          <CausalTracer nodes={[{ id: data.issue?.key ?? "issue", label: data.issue?.key ?? "Issue", hash: data.checkedAt, updatedAt: data.checkedAt }, ...data.gaps.flatMap(g=>g.evidence.map(e=>({id:e.sourceId,label:e.title??e.sourceId,hash:((e as unknown as {contentHash?:string}).contentHash??e.sourceId),updatedAt:e.sourceUpdatedAt})))].filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i)} edges={data.gaps.flatMap(g=>g.evidence.map(e=>({from:e.sourceId,to:data.issue?.key??"issue",type:g.gapType})))} blast={data.blastRadius} suppressed={data.suppressedEvidenceCount} />
+          {data.descriptionState && data.descriptionState !== "present" && (<p style={styles.warn}>Description {data.descriptionState}: not enough evidence — result is unknown, no defect is invented.</p>)}
+          {Array.isArray(data.temporalDrift) && data.temporalDrift.length>0 && (<p style={styles.warn}>Temporal drift: {data.temporalDrift.length} linked page(s) changed after work started. See evidence below.</p>)}
+          <BriefGroups briefs={data.briefs ?? []} gapsById={new Map(data.gaps.map(g=>[g.id,g]))} />
           {data.gaps.map((gap) => (
             <section key={gap.id} style={styles.card} aria-label={`Gap ${gap.ruleId}`}>
               <strong style={{ color: SEVERITY_COLOUR[gap.severity], fontSize: 14 }}>

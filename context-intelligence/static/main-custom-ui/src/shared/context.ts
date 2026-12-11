@@ -62,6 +62,10 @@ export interface AssessmentView {
   coverage: CoverageView;
 }
 
+export type DescriptionStateView = "present" | "absent" | "unreadable";
+export type RelevanceLevelView = "CRITICAL" | "IMPORTANT" | "INFORMATIVE" | "ARCHIVED";
+export interface BriefView { id: string; rootSourceId: string; count: number; latestAt: string; relevance: RelevanceLevelView; items: Array<{gapId:string;ruleId:string;severity:string;at:string;evidenceIds:string[]}>; }
+export interface BlastView { totalScore: number; activeCount: number; truncated: boolean; affected: Array<{entityId:string;workItemKey:string|null;depth:number;score:number;path:Array<{fromId:string;toId:string;edgeType:string;evidenceSourceId:string;weight:number}>}>; }
 export interface IssueContextView {
   issue: { key: string; summary: string | null; url: string; updatedAt: string } | null;
   assessment: AssessmentView | null;
@@ -75,6 +79,11 @@ export interface IssueContextView {
   errorCode?: string;
   httpStatus?: number;
   degradedReason?: string;
+  descriptionState?: DescriptionStateView;
+  briefs?: BriefView[];
+  blastRadius?: BlastView | null;
+  temporalDrift?: unknown[];
+  profile?: { activeRole?: string; familiarity?: string; density?: string; enabled?: boolean } | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -264,6 +273,11 @@ export function parseIssueContext(value: unknown): IssueContextView {
     ...(typeof value["degradedReason"] === "string"
       ? { degradedReason: value["degradedReason"] }
       : {}),
+    descriptionState: value["descriptionState"] === "present" || value["descriptionState"] === "absent" || value["descriptionState"] === "unreadable" ? value["descriptionState"] : "absent",
+    briefs: Array.isArray(value["briefs"]) ? (value["briefs"] as BriefView[]) : [],
+    blastRadius: (value["blastRadius"] as BlastView | null | undefined) ?? null,
+    temporalDrift: Array.isArray(value["temporalDrift"]) ? value["temporalDrift"] : [],
+    profile: (value["profile"] as IssueContextView["profile"]) ?? null,
   };
 }
 

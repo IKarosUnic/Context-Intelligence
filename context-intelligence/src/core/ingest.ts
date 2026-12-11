@@ -209,6 +209,10 @@ export function ingestJiraIssue(
     .filter((l): l is string => typeof l === "string")
     .slice(0, 200);
   const statusCategory = statusCategoryOf(isRecord(fields.status) ? fields.status.statusCategory : null);
+  const statusName = isRecord(fields.status) ? str(fields.status.name) : null;
+  const startedAt = statusCategory === "indeterminate" || statusCategory === "done"
+    ? str(fields.statuscategorychangedate)
+    : null;
   const assigneeAccountId = isRecord(fields.assignee) ? str(fields.assignee.accountId) : null;
   const issueType = isRecord(fields.issuetype) ? str(fields.issuetype.name) : null;
   const sourceUpdatedAt = str(fields.updated) ?? context.fetchedAt;
@@ -309,6 +313,9 @@ export function ingestJiraIssue(
     bodyState: "present",
     textOwnerAccountId,
     statusCategory,
+    statusName,
+    startedAt,
+    descriptionState: descriptionStateOf(fields, descriptionText),
     assigneeAccountId,
     deleted: false,
     truncated: linkTruncated || pageRefs.length > POLICY_V1.maxPagesPerIssue,

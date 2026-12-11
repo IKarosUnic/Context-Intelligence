@@ -25,6 +25,8 @@ import type {
   SourceRecord,
 } from "../core/types";
 import type { EntityStore } from "./store";
+import type { HumanProfile } from "../core/humanContext";
+import type { AuditRecord } from "../core/types";
 
 export interface SaveSourceResult {
   record: SourceRecord;
@@ -62,6 +64,18 @@ export interface Repositories {
     putIfAbsent(signal: Signal): Promise<boolean>;
     save(signal: Signal): Promise<void>;
     get(id: string): Promise<Signal | null>;
+  };
+  profiles: {
+    save(profile: HumanProfile): Promise<void>;
+    get(accountId: string): Promise<HumanProfile | null>;
+  };
+  retention: {
+    listSignals(limit?: number): Promise<{ rows: Signal[]; truncated: boolean }>;
+    removeSignal(id: string): Promise<void>;
+    listImpacts(limit?: number): Promise<{ rows: ImpactReport[]; truncated: boolean }>;
+    removeImpact(id: string): Promise<void>;
+    listAudit(limit?: number): Promise<{ rows: AuditRecord[]; truncated: boolean }>;
+    removeAudit(id: string): Promise<void>;
   };
   impacts: {
     save(report: ImpactReport): Promise<void>;
@@ -187,6 +201,18 @@ export function createRepositories(store: EntityStore): Repositories {
       },
     },
 
+    profiles: {
+      async save(profile) { await store.put("ci-profile", profile.accountId, profile as unknown as Record<string, unknown>); },
+      async get(accountId) { const row = await store.get<Record<string, unknown>>("ci-profile", accountId); return (row as unknown as HumanProfile | undefined) ?? null; },
+    },
+    retention: {
+      async listSignals(limit = POLICY_V1.retentionBatchSize) { const r = await store.listWithMeta<Record<string, unknown>>("ci-signal", "", limit); return { rows: r.rows as unknown as Signal[], truncated: r.truncated }; },
+      async removeSignal(id) { await store.remove("ci-signal", id); },
+      async listImpacts(limit = POLICY_V1.retentionBatchSize) { const r = await store.listWithMeta<Record<string, unknown>>("ci-impact", "", limit); return { rows: r.rows as unknown as ImpactReport[], truncated: r.truncated }; },
+      async removeImpact(id) { await store.remove("ci-impact", id); },
+      async listAudit(limit = POLICY_V1.retentionBatchSize) { const r = await store.listWithMeta<Record<string, unknown>>("ci-audit", "", limit); return { rows: r.rows as unknown as AuditRecord[], truncated: r.truncated }; },
+      async removeAudit(id) { await store.remove("ci-audit", id); },
+    },
     impacts: {
       async save(report) {
         await store.put("ci-impact", report.id, report as unknown as Record<string, unknown>);

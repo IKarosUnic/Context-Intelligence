@@ -72,6 +72,16 @@ export interface SourceRecord {
   confluenceStatus?: string | null;
   /** Confluence native `subtype` (e.g. "page", "blogpost"), preserved verbatim (L1-C). */
   confluenceSubtype?: string | null;
+  /** Jira status display name (e.g. "In Progress"), verbatim from ingest. Optional: legacy rows have no value. */
+  statusName?: string | null;
+  /**
+   * When the issue entered its current status category, when the payload
+   * proves it (`statuscategorychangedate`). Null/absent means "not proven":
+   * temporal drift must never be inferred from `updated` instead.
+   */
+  startedAt?: string | null;
+  /** Issue description read state (L1-A), persisted for Jira records only. */
+  descriptionState?: "present" | "absent" | "unreadable";
 }
 
 export interface ContextEntity {
@@ -114,7 +124,8 @@ export type GapType =
   | "staleDescription"
   | "brokenDependency"
   | "noOwner"
-  | "contradictionFlag";
+  | "contradictionFlag"
+  | "temporalDrift";
 
 /**
  * How sure the engine is allowed to be about a finding (decision N1, Phase A
@@ -170,6 +181,8 @@ export interface EvidenceRef {
   sourceUpdatedAt: string;
   snapshotVersion: string | null;
   excerpt: string | null;
+  /** Content fingerprint of the verified read (L2 tracer). Absent on legacy rows. */
+  contentHash?: string;
 }
 
 export interface ContextGap {

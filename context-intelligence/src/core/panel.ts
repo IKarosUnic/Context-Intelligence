@@ -10,6 +10,11 @@
  */
 
 import { assessFrom, evidenceFromRecord, hasUsefulContent } from "./rules";
+import type { DescriptionState } from "./ingest";
+import type { ContextBrief } from "./relevance";
+import type { HumanProfile } from "./humanContext";
+import type { BlastRadius } from "./propagation";
+import type { LinkLiteralTelemetry } from "./linkLabels";
 import type { ReasonCode } from "./authz";
 import type {
   Assessment,
@@ -52,6 +57,13 @@ export interface IssueContextResponse {
   /** HTTP equivalent of `errorCode`, for a future HTTP surface. */
   httpStatus?: 403 | 404 | 503;
   degradedReason?: string;
+  descriptionState?: DescriptionState;
+  briefs?: ContextBrief[];
+  blastRadius?: BlastRadius | null;
+  temporalDrift?: unknown[];
+  profile?: HumanProfile | null;
+  linkTelemetry?: LinkLiteralTelemetry[];
+  evidenceVerifiedMode?: "asUser";
 }
 
 export interface BuildIssueContextInput {
@@ -71,6 +83,12 @@ export interface BuildIssueContextInput {
   discoveryFailed?: boolean;
   /** True when the issue description was requested but absent from the read. */
   descriptionUnavailable?: boolean;
+  descriptionState?: DescriptionState;
+  briefs?: ContextBrief[];
+  blastRadius?: BlastRadius | null;
+  temporalDrift?: unknown[];
+  profile?: HumanProfile | null;
+  linkTelemetry?: LinkLiteralTelemetry[];
   /** True when this request carried the `ci:needs-spec` label. */
   needsSpec?: boolean;
 }
@@ -94,6 +112,13 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
       hiddenGapCount: 0,
       suppressedEvidenceCount: 0,
       coverage: input.coverage,
+      descriptionState: input.descriptionState ?? "absent",
+      briefs: input.briefs ?? [],
+      blastRadius: input.blastRadius ?? null,
+      temporalDrift: input.temporalDrift ?? [],
+      profile: input.profile ?? null,
+      linkTelemetry: input.linkTelemetry ?? [],
+      evidenceVerifiedMode: "asUser",
       ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
       ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
       ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
@@ -158,7 +183,7 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     expectedEvidencePresent,
     hasHiddenGaps: hidden > 0,
     discoveryFailed: input.discoveryFailed === true,
-    descriptionUnavailable: input.descriptionUnavailable === true,
+    descriptionUnavailable: input.descriptionUnavailable === true || (input.descriptionState !== undefined && input.descriptionState !== "present"),
   });
 
   return {
@@ -174,6 +199,13 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     hiddenGapCount: hidden,
     suppressedEvidenceCount: suppressedEvidence,
     coverage: input.coverage,
+    descriptionState: input.descriptionState ?? "present",
+    briefs: input.briefs ?? [],
+    blastRadius: input.blastRadius ?? null,
+    temporalDrift: input.temporalDrift ?? [],
+    profile: input.profile ?? null,
+    linkTelemetry: input.linkTelemetry ?? [],
+    evidenceVerifiedMode: "asUser",
     ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
     ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
     ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
@@ -220,5 +252,6 @@ export function degradedResponse(
     ...(options.code === undefined ? {} : { errorCode: options.code }),
     ...(options.httpStatus === undefined ? {} : { httpStatus: options.httpStatus }),
     degradedReason: reason,
+    descriptionState: "absent", briefs: [], blastRadius: null, temporalDrift: [], profile: null, linkTelemetry: [], evidenceVerifiedMode: "asUser",
   };
 }

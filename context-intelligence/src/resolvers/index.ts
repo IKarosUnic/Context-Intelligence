@@ -5,12 +5,13 @@
 
 import Resolver from "@forge/resolver";
 import { registerHealth } from "./health";
-import { registerContext } from "./context";
+import { registerContext, registerProfile } from "./context";
 import { registerImpact } from "./impact";
 
 const resolver = new Resolver();
 registerHealth(resolver);
 registerContext(resolver);
+registerProfile(resolver);
 registerImpact(resolver);
 
 export const handler = resolver.getDefinitions();

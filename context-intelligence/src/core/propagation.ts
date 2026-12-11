@@ -17,6 +17,7 @@
  */
 
 import { edgePrefix, docEntityId, workEntityId, type WalkResult } from "./graph";
+import type { SectionChangeRef } from "./adfDiff";
 import { isDocumentRule, outdatedDocumentGap } from "./rules";
 import { POLICY_V1 } from "./policy";
 import type {
@@ -339,7 +340,15 @@ export interface CausalStep {
 }
 export interface BlastRadius {
   triggerId: string;
-  affected: Array<{ entityId: string; workItemKey: string | null; depth: number; score: number; path: CausalStep[] }>;
+  affected: Array<{
+    entityId: string;
+    workItemKey: string | null;
+    depth: number;
+    score: number;
+    path: CausalStep[];
+    /** L3: the exact sections that moved under this entity, if any. */
+    sections: SectionChangeRef[];
+  }>;
   totalScore: number;
   activeCount: number;
   byEdgeType: Record<string, number>;
@@ -359,10 +368,18 @@ function causalNext(edge: Relationship, currentId: string, depth: number): strin
   return null;
 }
 /** Bounded DFS multi-hop (default 5) with strict visitedPath cycle guard. Closed edges never traversed. */
-export function blastRadius(edges: Relationship[], startId: string, opts: { maxDepth?: number; maxNodes?: number; statuses?: ReadonlyMap<string, SourceRecord> } = {}): BlastRadius {
+export function blastRadius(edges: Relationship[], startId: string, opts: { maxDepth?: number; maxNodes?: number; statuses?: ReadonlyMap<string, SourceRecord>; sectionChanges?: ReadonlyMap<string, SectionChangeRef[]> } = {}): BlastRadius {
   const maxDepth = Math.min(opts.maxDepth ?? POLICY_V1.maxBlastDepth, POLICY_V1.maxBlastDepth);
   const maxNodes = opts.maxNodes ?? POLICY_V1.maxGraphNodes;
   const decay = POLICY_V1.blastDecayPerHop;
+  const sectionsFor = (entityId: string): SectionChangeRef[] => {
+    const direct = opts.sectionChanges?.get(entityId);
+    if (direct !== undefined && direct.length > 0) return [...direct];
+    // A work item reached without a document hop still gets the section that
+    // moved, when the caller keyed it by the bare issue key.
+    const bare = entityId.startsWith("work:") ? opts.sectionChanges?.get(entityId.slice(5)) : undefined;
+    return bare === undefined ? [] : [...bare];
+  };
   const open = edges.filter(e => e.validTo === undefined).sort((a,b)=>(a.id<b.id?-1:1));
   const best = new Map<string, BlastRadius["affected"][number]>();
   const byEdgeType: Record<string, number> = {};
@@ -379,7 +396,7 @@ export function blastRadius(edges: Relationship[], startId: string, opts: { maxD
       const newPath = [...path, step];
       const prev = best.get(nextId);
       if (!prev || stepScore > prev.score) {
-        best.set(nextId, { entityId: nextId, workItemKey: nextId.startsWith("work:") ? nextId.slice(5) : null, depth: depth+1, score: Math.round(stepScore*10000)/10000, path: newPath });
+        best.set(nextId, { entityId: nextId, workItemKey: nextId.startsWith("work:") ? nextId.slice(5) : null, depth: depth+1, score: Math.round(stepScore*10000)/10000, path: newPath, sections: sectionsFor(nextId) });
       }
       byEdgeType[edge.type] = (byEdgeType[edge.type] ?? 0) + 1;
       walk(nextId, depth+1, newPath, new Set([...visitedPath, nextId]), stepScore);

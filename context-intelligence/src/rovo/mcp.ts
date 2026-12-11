@@ -1,0 +1,263 @@
+/**
+ * Rovo agent / MCP tool boundary (L3).
+ *
+ * Three hard rules, enforced here and not only in the manifest:
+ * 1. Read-only. Every tool returns data. Nothing calls a write endpoint.
+ * 2. `asUser` for every invocation. The caller injects a check that performs a
+ *    real user-identity read; when it fails (revoked permission, no user), the
+ *    tool does not run and no stored row is returned.
+ * 3. One installation. A call whose `cloudId` is not the bound installation is
+ *    refused before any handler runs.
+ */
+
+import {
+  analyzeBlastRadius,
+  detectTemporalDrift,
+  explainSectionDiff,
+  extractRequirementsTool,
+  getIssueContextBrief,
+  type SectionDiffRequest,
+} from "./actions";
+import type { BriefInput, BriefSectionInput } from "../intelligence/adapter";
+import type { Relationship, ContextGap, SourceRecord } from "../core/types";
+import type { SectionChangeRef } from "../core/adfDiff";
+
+/** Tool names as they appear to Rovo and to an MCP client. */
+export const ROVO_MCP_TOOLS = [
+  "get-issue-context-brief",
+  "analyze-blast-radius",
+  "detect-temporal-drift",
+  "explain-section-diff",
+] as const;
+export type RovoMcpTool = (typeof ROVO_MCP_TOOLS)[number];
+
+export interface RovoInvocationContext {
+  /** Installation id from the function context. */
+  cloudId?: string;
+  /** Set only when the platform ran the call as a user. */
+  accountId?: string;
+}
+
+export type RovoFailureReason =
+  | "UNKNOWN_TOOL"
+  | "NO_INSTALL_CONTEXT"
+  | "TENANT_MISMATCH"
+  | "AS_USER_REQUIRED"
+  | "INVALID_INPUT"
+  | "TOOL_FAILED";
+
+export interface RovoInvocation {
+  tool: RovoMcpTool;
+  readOnly: true;
+  asUser: true;
+  cloudId: string;
+  result: unknown;
+}
+
+export type RovoInvocationOutcome =
+  | { ok: true; invocation: RovoInvocation }
+  | { ok: false; tool: string | null; reason: RovoFailureReason };
+
+export interface RovoToolkitDeps {
+  /**
+   * Performs a real user-identity read for this invocation. Returns false when
+   * the platform did not run as a user, or the permission was revoked.
+   */
+  asUserCheck: (context: RovoInvocationContext) => Promise<boolean>;
+  /** The installation this app is bound to. */
+  allowedCloudId: string;
+}
+
+export interface RovoToolkit {
+  readonly tools: readonly RovoMcpTool[];
+  invoke(
+    tool: string,
+    payload: unknown,
+    context: RovoInvocationContext,
+  ): Promise<RovoInvocationOutcome>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asStringSet(value: unknown): ReadonlySet<string> {
+  if (!Array.isArray(value)) {
+    return new Set<string>();
+  }
+  return new Set(value.filter((item): item is string => typeof item === "string"));
+}
+
+function asSections(value: unknown): SectionChangeRef[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const refs: SectionChangeRef[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.sectionId !== "string" || typeof item.changeKind !== "string") {
+      continue;
+    }
+    const headingPath = Array.isArray(item.headingPath)
+      ? item.headingPath.filter((part): part is string => typeof part === "string")
+      : [];
+    refs.push({
+      sectionId: item.sectionId,
+      headingPath,
+      changeKind: item.changeKind as SectionChangeRef["changeKind"],
+    });
+  }
+  return refs;
+}
+
+/** Section changes as the brief expects them: ids plus the block evidence. */
+function asBriefSections(value: unknown): BriefSectionInput[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const sections: BriefSectionInput[] = [];
+  for (const item of value) {
+    if (!isRecord(item) || typeof item.sectionId !== "string" || typeof item.changeKind !== "string") {
+      continue;
+    }
+    const headingPath = Array.isArray(item.headingPath)
+      ? item.headingPath.filter((part): part is string => typeof part === "string")
+      : [];
+    const evidence: Array<{ sourceId: string; blockHash: string }> = [];
+    if (Array.isArray(item.evidence)) {
+      for (const entry of item.evidence) {
+        if (!isRecord(entry)) continue;
+        if (typeof entry.sourceId !== "string" || typeof entry.blockHash !== "string") continue;
+        evidence.push({ sourceId: entry.sourceId, blockHash: entry.blockHash });
+      }
+    }
+    sections.push({
+      sectionId: item.sectionId,
+      headingPath,
+      changeKind: item.changeKind as BriefSectionInput["changeKind"],
+      evidence,
+    });
+  }
+  return sections;
+}
+
+function runTool(tool: RovoMcpTool, payload: unknown): unknown {
+  if (!isRecord(payload)) {
+    throw new Error("payload must be an object");
+  }
+  switch (tool) {
+    case "get-issue-context-brief": {
+      const input: BriefInput = {
+        gaps: Array.isArray(payload.gaps) ? (payload.gaps as ContextGap[]) : [],
+        verifiedEvidenceIds: asStringSet(payload.verifiedEvidenceIds),
+        profile: null,
+        blast: null,
+      };
+      const sections = asBriefSections(payload.sections);
+      return getIssueContextBrief(sections === undefined ? input : { ...input, sections });
+    }
+    case "analyze-blast-radius": {
+      if (!Array.isArray(payload.edges) || typeof payload.startId !== "string") {
+        throw new Error("edges and startId are required");
+      }
+      const sectionChanges = new Map<string, SectionChangeRef[]>();
+      if (Array.isArray(payload.sectionChanges)) {
+        for (const entry of payload.sectionChanges) {
+          if (!isRecord(entry) || typeof entry.entityId !== "string") continue;
+          const refs = asSections(entry.sections);
+          if (refs !== undefined) sectionChanges.set(entry.entityId, refs);
+        }
+      }
+      return analyzeBlastRadius({
+        edges: payload.edges as Relationship[],
+        startId: payload.startId,
+        maxDepth: typeof payload.maxDepth === "number" ? payload.maxDepth : undefined,
+        ...(sectionChanges.size === 0 ? {} : { sectionChanges }),
+      });
+    }
+    case "detect-temporal-drift": {
+      if (!isRecord(payload.issue) || !Array.isArray(payload.documents)) {
+        throw new Error("issue and documents are required");
+      }
+      if (typeof payload.detectedAt !== "string") {
+        throw new Error("detectedAt is required");
+      }
+      return detectTemporalDrift({
+        issue: payload.issue as unknown as SourceRecord,
+        documents: payload.documents as SourceRecord[],
+        detectedAt: payload.detectedAt,
+      });
+    }
+    case "explain-section-diff": {
+      if (typeof payload.sourceId !== "string") {
+        throw new Error("sourceId is required");
+      }
+      const request: SectionDiffRequest = {
+        sourceId: payload.sourceId,
+        before: payload.before,
+        after: payload.after,
+        ...(payload.format === "adf" || payload.format === "xhtml" || payload.format === "sections"
+          ? { format: payload.format }
+          : {}),
+        ...(isRecord(payload.issue) ? { issue: payload.issue as unknown as SourceRecord } : {}),
+        ...(typeof payload.detectedAt === "string" ? { detectedAt: payload.detectedAt } : {}),
+      };
+      // The gap is built from the very block hashes the diff reported, so it
+      // cannot cite a block that is not in this diff.
+      return explainSectionDiff(request);
+    }
+    default:
+      throw new Error(`unknown tool ${tool}`);
+  }
+}
+
+export function createRovoToolkit(deps: RovoToolkitDeps): RovoToolkit {
+  return {
+    tools: ROVO_MCP_TOOLS,
+    async invoke(tool, payload, context) {
+      if (!(ROVO_MCP_TOOLS as readonly string[]).includes(tool)) {
+        return { ok: false, tool, reason: "UNKNOWN_TOOL" };
+      }
+      if (typeof context.cloudId !== "string" || context.cloudId.length === 0) {
+        return { ok: false, tool, reason: "NO_INSTALL_CONTEXT" };
+      }
+      if (context.cloudId.toLowerCase() !== deps.allowedCloudId.toLowerCase()) {
+        return { ok: false, tool, reason: "TENANT_MISMATCH" };
+      }
+      let isUser = false;
+      try {
+        isUser = await deps.asUserCheck(context);
+      } catch {
+        isUser = false;
+      }
+      if (!isUser) {
+        return { ok: false, tool, reason: "AS_USER_REQUIRED" };
+      }
+      try {
+        const result = runTool(tool as RovoMcpTool, payload);
+        return {
+          ok: true,
+          invocation: {
+            tool: tool as RovoMcpTool,
+            readOnly: true,
+            asUser: true,
+            cloudId: context.cloudId,
+            result,
+          },
+        };
+      } catch {
+        // A tool never throws to the platform. The caller gets a coded failure
+        // and no partial data.
+        return { ok: false, tool, reason: "INVALID_INPUT" };
+      }
+    },
+  };
+}
+
+export const ROVO_TOOL_DESCRIPTIONS: Record<RovoMcpTool, string> = {
+  "get-issue-context-brief": "Read-only context brief for one issue, with evidence ids.",
+  "analyze-blast-radius": "Read-only multi-hop impact of a changed page or issue.",
+  "detect-temporal-drift": "Read-only check for work started before a linked page changed.",
+  "explain-section-diff": "Read-only structural diff of two versions of one page, by section.",
+};
+
+export { extractRequirementsTool };

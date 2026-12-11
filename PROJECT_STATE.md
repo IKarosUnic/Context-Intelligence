@@ -1,0 +1,78 @@
+# PROJECT_STATE.md — Context Intelligence
+
+Last verified: 11 December 2026 (Freebuff session, local machine).
+Labels: Observed / Inferred / Implemented / Tested / Not verified.
+Phase 0 executed 11 Dec 2026: see PHASE_0_* reports. Live payloads still
+Not verified — this terminal has no Forge login; owner capture pending
+(PHASE_0_CAPTURE.ps1). No new dependency rules implemented.
+
+## Observed (checked in this workspace)
+
+- Repo root: `C:\GIT HUB\code`; app: `context-intelligence/` (Forge app).
+- Branch `main`, commit `ba9be0c`. Untracked: `.agents/`, `.graphifyignore`,
+  `graphify-out/` (Graphify artefacts from the previous session parcel).
+- Forge manifest: 2 Custom UI surfaces (issue panel, global page),
+  1 resolver function, 2 event handlers, 5 product triggers,
+  4 read/storage scopes, no write scope. See `context-intelligence/manifest.yml`.
+- This terminal has NO Forge login: `forge whoami`, `forge install list`
+  and `forge deploy list --environment development` all fail with
+  "Not logged in". `FORGE_EMAIL` / `FORGE_API_TOKEN` are not set.
+
+## Implemented + Tested (local)
+
+- Deterministic core in `context-intelligence/src/core/`: ingest, graph,
+  rules (5), panel delivery (P11), propagation, page reads, authz,
+  versioning, audit, events. Pure TypeScript, no `@forge/llm` import.
+- Phase A readiness contract v2: detection/evaluation split,
+  `score: number|null`, closed coverage reasons, per-type counters,
+  `hasContent`, same-hash refresh persistence, UI parser cross-check.
+- Adapters: Forge asUser reads, KVS storage (`storage:app`), event
+  pipeline with idempotency, repositories, impact delivery.
+- UI: issue panel + global health page (React/Vite, `@forge/bridge`).
+
+## Implemented + Tested (L3+L4 block, 11 Dec 2026)
+
+- Storage resilience: OCC metadata (`__rev`/`__etag`) on critical types,
+  `updateWithRetry` with a short lock plus exponential backoff and jitter,
+  transparent sharding above 180 KiB (chunk rows + manifest), and a
+  dead-letter queue with attempts and backoff, retried by `scheduledTrigger`.
+- Structural ADF/XHTML section parser and semantic section diff
+  (`cosmetic` / `contextAdded` / `contextChanged` / `requirementChanged`),
+  with `sourceId#blockHash` evidence on every change.
+- Grounded structured extraction (obligations, contradictions) that drops any
+  output whose block was not verified; briefs and blast radius carry the exact
+  changed section.
+- `manifest.yml`: four read-only `action` modules, `rovo:agent`, `rovo:mcp`
+  and `scheduledTrigger` (hourly). Every action is `actionVerb: GET` and the
+  handler requires an `asUser` read before it runs a tool.
+- Validated against the local `@forge/manifest` 13.10.0 JSON schema: VALID.
+  `graphify-out/graph.json` regenerated (1746 nodes, 3306 edges); core has
+  zero edges to `adapters`, `rovo` or `intelligence`.
+
+## Tested (re-run 11 Dec 2026, this session)
+
+- `npm test`: 246 tests, 246 pass, 0 fail.
+- `npm run typecheck`: exit 0.
+- `npm run build:backend`: exit 0.
+- `npm --prefix static/main-custom-ui run build`: exit 0.
+- `forge lint --non-interactive`: NOT VERIFIED — "Not logged in" in this
+  terminal, same blocker as Phase 0. Local schema validation used instead.
+
+## Not verified (real Atlassian)
+
+- Live deploy/install state (owner reports Forge app v3 deployed in
+  development; NOT confirmed here — no login).
+- Real Jira/Confluence payloads, link literals, `parent` field,
+  template/no-body pages, event delivery, `read:page:confluence` scope.
+- These are Phase 0 gates for decisions D4, D5, D8. Phase B not authorised.
+- Phase 0 (11 Dec 2026): inventory + docs evidence complete
+  (PHASE_0_ATLASSIAN_EVIDENCE.md etc.); D4/D8 = Pending evidence,
+  D5 = Rejected for now. Blocker: one owner capture run.
+
+## Inferred
+
+- Owner reports (182/182, builds OK, Jira+Confluence installed) match the
+  local code state; live behaviour remains an inference until Phase 0.
+
+Detail: `PROJECT_EVIDENCE.md`, `PROJECT_VALIDATION.md`. History:
+`TASK_2_LOCAL_INFRASTRUCTURE_STATUS.md`, `TASK_2_PHASE_A_*_REPORT.md`.

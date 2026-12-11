@@ -11,6 +11,7 @@ import { toExplanation } from "./text";
 import { millisBetween } from "./hooks";
 import { POLICY_V1 } from "./policy";
 import type { IssueLinkRef } from "./ingest";
+import { sectionEvidenceIds, type SectionChange } from "./adfDiff";
 import type { EvidenceClass } from "./types";
 import type {
   Assessment,
@@ -326,6 +327,41 @@ export function temporalDriftFindings(
     if (gap !== null) out.push(gap);
   }
   return out;
+}
+
+/**
+ * L3: a section of a linked page changed its requirement content.
+ *
+ * This is not part of `runRules`, because the panel path has no section tree:
+ * it runs only where a verified structural diff exists (Rovo / trigger path).
+ * Evidence is the issue plus the exact blocks that moved.
+ */
+export function requirementChangeGap(
+  issue: SourceRecord,
+  change: SectionChange,
+  detectedAt: string,
+): ContextGap | null {
+  if (change.changeKind !== "requirementChanged") {
+    return null;
+  }
+  const evidenceIds = [issue.id, ...sectionEvidenceIds(change)];
+  if (evidenceIds.length < 2) {
+    return null;
+  }
+  const label = change.headingPath.length === 0 ? "document body" : change.headingPath.join(" / ");
+  return makeGap({
+    cloudId: issue.cloudId,
+    workItemId: issue.id,
+    gapType: "outdatedDocument",
+    severity: change.removedBlockHashes.length > 0 ? "high" : "medium",
+    ruleId: "requirementChange",
+    evidenceIds,
+    explanation:
+      `Section "${label}" of the linked page changed its requirement content: ` +
+      `${change.addedBlockHashes.length} added, ${change.removedBlockHashes.length} removed block(s). ` +
+      "Re-read the section against the issue before you continue.",
+    detectedAt,
+  });
 }
 
 function temporalDriftGaps(ctx: RuleContext): ContextGap[] {

@@ -47,6 +47,7 @@ import type { ReadOutcome } from "../core/authz";
 import type { ContextGap, ImpactReport, Signal, SourceRecord } from "../core/types";
 import type { Repositories } from "./repositories";
 import type { EntityStore } from "./store";
+import type { Dlq } from "./dlq";
 
 export interface SourceRead {
   outcome: ReadOutcome;
@@ -65,6 +66,11 @@ export interface PipelineDeps {
   now: string;
   clock?: Clock;
   ids?: IdFactory;
+  /**
+   * L3: a transient failure is also queued for the scheduled sweep. The queue
+   * holds ids and codes only, and a queue failure never hides the coded result.
+   */
+  dlq?: Dlq;
 }
 
 export type PipelineStatus = "processed" | "duplicate" | "rejected" | "failed";
@@ -163,6 +169,29 @@ function deletedRecord(
   };
 }
 
+/** Queue one failed event for retry. Best effort: the signal row is the record. */
+async function enqueueDeadLetter(
+  deps: PipelineDeps,
+  event: { product: "jira" | "confluence"; sourceId: string; sourceRef: string; eventType: string },
+  reason: string,
+): Promise<void> {
+  if (deps.dlq === undefined) {
+    return;
+  }
+  try {
+    await deps.dlq.enqueue({
+      sourceRef: event.sourceRef,
+      sourceId: event.sourceId,
+      product: event.product,
+      eventType: event.eventType,
+      reason,
+      now: deps.now,
+    });
+  } catch {
+    // Storage refused the row. The failure signal still carries the code.
+  }
+}
+
 async function saveFailureSignal(
   deps: PipelineDeps,
   signalId: string,
@@ -257,6 +286,7 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
           { sourceRef: event.sourceRef, sourceId: event.sourceId, signalType: event.signalType },
           reason,
         );
+        await enqueueDeadLetter(deps, event, reason);
         return outcome({ ...base, status: "failed", signalId, reason, attempts });
       }
 
@@ -428,6 +458,7 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
       { sourceRef: event.sourceRef, sourceId: event.sourceId, signalType: event.signalType },
       code,
     ).catch(() => POLICY_V1.deadLetterMaxAttempts);
+    await enqueueDeadLetter(deps, event, code);
     return outcome({ ...base, status: "failed", signalId, reason: code, attempts });
   }
 }

@@ -18,6 +18,7 @@ import { createEntityStore } from "./store";
 import { createKvsBackend } from "./kvsBackend";
 import { createRepositories } from "./repositories";
 import { processEvent, type PipelineOutcome, type SourceRead } from "./eventPipeline";
+import { createDlq } from "./dlq";
 
 interface HttpResult {
   ok: boolean;
@@ -108,6 +109,8 @@ export async function handleProductEvent(
     cloudId,
     store,
     repos: createRepositories(store),
+    // L3: a transient read or storage failure is queued for the hourly sweep.
+    dlq: createDlq({ store }),
     get siteUrl() {
       return siteUrlRef.value;
     },

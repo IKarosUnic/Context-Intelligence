@@ -41,6 +41,12 @@ modules:
       handler: index.jiraEventsHandler
     - key: confluence-events
       handler: index.confluenceEventsHandler
+    # L3: scheduled sweep (dead-letter retry + retention) and the read-only
+    # Rovo/MCP action entry point.
+    - key: ci-sweep
+      handler: index.scheduledSweepHandler
+    - key: ci-rovo-action
+      handler: index.rovoActionHandler
   # Product events. Delivery requires the app to be installed in that product:
   # Jira events need a Jira install, page events need a Confluence install.
   # Unverified live: see TASK_2_STEP_2_6_REPORT.md.
@@ -61,6 +67,119 @@ modules:
       events:
         - avi:confluence:created:page
         - avi:confluence:updated:page
+
+  # L3: one bounded sweep per hour. It retries due dead letters (bounded by
+  # POLICY_V1.dlqBatchSize and deadLetterMaxAttempts) and enforces retention.
+  scheduledTrigger:
+    - key: ci-sweep
+      function: ci-sweep
+      interval: hour
+
+  # L3: read-only Rovo actions. Each one only reads: every actionVerb is GET,
+  # and the handler validates `asUser` before it runs a tool.
+  action:
+    - key: get-issue-context-brief
+      function: ci-rovo-action
+      name: Get issue context brief
+      description: Read-only context brief for one issue, with the verified evidence ids behind each finding.
+      actionVerb: GET
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue id or key, for example PROJ-42.
+          type: string
+      outputs:
+        brief:
+          description: Context brief with evidence ids; readiness is never changed.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: brief
+        outputType: OBJECT
+        outputDomain: context
+    - key: analyze-blast-radius
+      function: ci-rovo-action
+      name: Analyze blast radius
+      description: Read-only multi-hop impact of a changed page or issue, with causal paths and edge weights.
+      actionVerb: GET
+      inputs:
+        startId:
+          title: Start entity
+          description: Entity id to start from, for example doc:12345 or work:PROJ-42.
+          type: string
+      outputs:
+        blastRadius:
+          description: Affected entities with causal paths and the sections that changed.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: blast
+        outputType: OBJECT
+        outputDomain: impact
+    - key: detect-temporal-drift
+      function: ci-rovo-action
+      name: Detect temporal drift
+      description: Read-only check for work started before a linked page was updated, using proven timestamps only.
+      actionVerb: GET
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue id or key whose linked pages are compared.
+          type: string
+      outputs:
+        drift:
+          description: Drift facts and any temporalDrift gap, with evidence ids.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: drift
+        outputType: OBJECT
+        outputDomain: temporal
+    - key: explain-section-diff
+      function: ci-rovo-action
+      name: Explain section diff
+      description: Read-only structural diff of two versions of one page, by section, with the exact blocks that moved.
+      actionVerb: GET
+      inputs:
+        sourceId:
+          title: Source id
+          description: Page record id, for example page:12345.
+          type: string
+      outputs:
+        sectionDiff:
+          description: Section changes with block hashes and an explanation.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: diff
+        outputType: OBJECT
+        outputDomain: content
+
+  # L3: the Rovo agent and its MCP server expose the four actions above.
+  rovo:agent:
+    - key: ci-context-agent
+      name: Context Intelligence
+      description: Explains context gaps, impact and section changes for Jira and Confluence. Read-only.
+      prompt: >-
+        You are a read-only context analyst. Use the available actions to explain
+        context gaps, blast radius, temporal drift and section changes for one
+        issue or page. Cite evidence ids. Never write to Jira or Confluence.
+      conversationStarters:
+        - What changed in the linked specification page?
+        - Which issues are affected by this page change?
+      actions:
+        - get-issue-context-brief
+        - analyze-blast-radius
+        - detect-temporal-drift
+        - explain-section-diff
+  rovo:mcp:
+    - key: ci-mcp-server
+      name: Context Intelligence
+      tools:
+        - get-issue-context-brief
+        - analyze-blast-radius
+        - detect-temporal-drift
+        - explain-section-diff
 
 resources:
   - key: main-custom-ui

@@ -56,6 +56,32 @@ export const POLICY_V1 = {
   maxObjectDepth: 31,
   maxEntityTypes: 20,
 
+  /**
+   * L3 storage resilience. One logical row above `maxShardThresholdBytes` is
+   * split into `#p<n>` chunks of at most `shardChunkBytes`, read back as one
+   * value. The threshold stays below the platform limit so the manifest row
+   * and the metadata still fit.
+   */
+  maxShardThresholdBytes: 184_320,
+  shardChunkBytes: 163_840,
+  maxShardParts: 16,
+
+  /** L3 optimistic concurrency: bounded retries with exponential backoff. */
+  occMaxAttempts: 5,
+  occBaseDelayMs: 20,
+  occMaxDelayMs: 400,
+  /** A lock left behind by a crashed invocation is stolen after this long. */
+  occLockTtlMs: 5_000,
+
+  /** L3 dead-letter queue: bounded retries, then `exhausted`. */
+  dlqBaseDelayMs: 60_000,
+  dlqMaxDelayMs: 3_600_000,
+  dlqBatchSize: 25,
+
+  /** L3 section diff: input and block bounds for untrusted documents. */
+  maxSectionBlocks: 2_000,
+  maxSectionInputChars: 200_000,
+
   excerptChars: 500,
   titleChars: 200,
   explanationChars: 400,
@@ -85,6 +111,8 @@ export const ENTITY_TYPES = [
   "ci-assessment",
   "ci-audit",
   "ci-profile",
+  "ci-section",
+  "ci-dlq",
 ] as const;
 
 export type EntityType = (typeof ENTITY_TYPES)[number];

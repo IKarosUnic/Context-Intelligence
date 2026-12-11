@@ -27,6 +27,7 @@ import type {
 import type { EntityStore } from "./store";
 import type { HumanProfile } from "../core/humanContext";
 import type { AuditRecord } from "../core/types";
+import type { StoredSectionDocument } from "../core/adfDiff";
 
 export interface SaveSourceResult {
   record: SourceRecord;
@@ -68,6 +69,11 @@ export interface Repositories {
   profiles: {
     save(profile: HumanProfile): Promise<void>;
     get(accountId: string): Promise<HumanProfile | null>;
+  };
+  sections: {
+    /** One stored section tree per source record. `null` skips the write. */
+    save(document: StoredSectionDocument): Promise<void>;
+    get(sourceId: string): Promise<StoredSectionDocument | null>;
   };
   retention: {
     listSignals(limit?: number): Promise<{ rows: Signal[]; truncated: boolean }>;
@@ -115,13 +121,13 @@ export function createRepositories(store: EntityStore): Repositories {
     },
 
     edges: {
+      // L3: one lock-protected read-modify-write per edge. Two triggers that
+      // observe the same link at once cannot close and reopen it apart.
       async save(edge) {
-        const existing = (await store.get<Record<string, unknown>>("ci-edge", edge.id)) as
-          | Relationship
-          | undefined;
-        const next = applyEdgeObservation(existing ?? null, edge);
-        await store.put("ci-edge", next.id, next as unknown as Record<string, unknown>);
-        return next;
+        const result = await store.updateWithRetry<Relationship>("ci-edge", edge.id, (existing) =>
+          applyEdgeObservation(existing ?? null, edge),
+        );
+        return result.value ?? edge;
       },
       async listFrom(entityId) {
         const rows = await store.list<Record<string, unknown>>("ci-edge", edgePrefix(entityId), 200);
@@ -145,37 +151,29 @@ export function createRepositories(store: EntityStore): Repositories {
         return rows as unknown as ContextGap[];
       },
       async supersede(gapId, byGapId) {
-        const existing = (await store.get<Record<string, unknown>>("ci-gap", gapId)) as
-          | ContextGap
-          | undefined;
-        if (existing === undefined || existing.supersededById !== undefined) {
-          return;
-        }
-        await store.put("ci-gap", gapId, {
-          ...existing,
-          supersededById: byGapId,
-        } as unknown as Record<string, unknown>);
+        await store.updateWithRetry<ContextGap>("ci-gap", gapId, (existing) => {
+          if (existing === undefined || existing.supersededById !== undefined) {
+            return null;
+          }
+          return { ...existing, supersededById: byGapId };
+        });
       },
       async resolve(gapId, at) {
-        const existing = (await store.get<Record<string, unknown>>("ci-gap", gapId)) as
-          | ContextGap
-          | undefined;
-        if (existing === undefined || existing.resolvedAt !== undefined) {
-          return;
-        }
-        await store.put("ci-gap", gapId, {
-          ...existing,
-          resolvedAt: at,
-        } as unknown as Record<string, unknown>);
+        await store.updateWithRetry<ContextGap>("ci-gap", gapId, (existing) => {
+          if (existing === undefined || existing.resolvedAt !== undefined) {
+            return null;
+          }
+          return { ...existing, resolvedAt: at };
+        });
       },
     },
 
     assessments: {
+      // L3: a panel request and a trigger can both assess one issue. The row
+      // keeps every write, and the revision shows which came last.
       async save(assessment) {
-        await store.put(
-          "ci-assessment",
-          assessment.workItemId,
-          assessment as unknown as Record<string, unknown>,
+        await store.updateWithRetry<Assessment>("ci-assessment", assessment.workItemId, () =>
+          assessment,
         );
       },
       async get(workItemId) {
@@ -205,6 +203,19 @@ export function createRepositories(store: EntityStore): Repositories {
       async save(profile) { await store.put("ci-profile", profile.accountId, profile as unknown as Record<string, unknown>); },
       async get(accountId) { const row = await store.get<Record<string, unknown>>("ci-profile", accountId); return (row as unknown as HumanProfile | undefined) ?? null; },
     },
+    sections: {
+      // The section tree of a page can be large, so it lives in its own row and
+      // the store shards it when it passes the safe size.
+      async save(document) {
+        await store.updateWithRetry<StoredSectionDocument>("ci-section", document.sourceId, () =>
+          document,
+        );
+      },
+      async get(sourceId) {
+        const row = await store.get<Record<string, unknown>>("ci-section", sourceId);
+        return (row as unknown as StoredSectionDocument | undefined) ?? null;
+      },
+    },
     retention: {
       async listSignals(limit = POLICY_V1.retentionBatchSize) { const r = await store.listWithMeta<Record<string, unknown>>("ci-signal", "", limit); return { rows: r.rows as unknown as Signal[], truncated: r.truncated }; },
       async removeSignal(id) { await store.remove("ci-signal", id); },
@@ -215,7 +226,7 @@ export function createRepositories(store: EntityStore): Repositories {
     },
     impacts: {
       async save(report) {
-        await store.put("ci-impact", report.id, report as unknown as Record<string, unknown>);
+        await store.updateWithRetry<ImpactReport>("ci-impact", report.id, () => report);
       },
       async saveOnce(report) {
         return store.putIfAbsent(

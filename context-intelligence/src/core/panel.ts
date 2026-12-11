@@ -115,12 +115,18 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
       continue;
     }
     const fullyVerified = gap.evidenceIds.every((id) => input.verifiedSourceIds.has(id));
+    // L1-B: a non-confirmed gap (e.g. closedDependency requires_human_validation)
+    // is never shown as a finding, even if its ids were somehow verified. It
+    // stays hidden and counted below and blocks ready via hasHiddenGaps.
+    const isConfirmed =
+      gap.evidenceClass === "confirmed" ||
+      (gap.evidenceClass === undefined && gap.ruleId !== "closedDependency");
     const evidence = gap.evidenceIds.map((id) => {
       const record = records.get(id);
       return record === undefined ? null : evidenceFromRecord(record);
     });
 
-    if (!fullyVerified || evidence.some((item) => item === null)) {
+    if (!isConfirmed || !fullyVerified || evidence.some((item) => item === null)) {
       hidden += 1;
       suppressedEvidence += gap.evidenceIds.length;
       continue;

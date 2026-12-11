@@ -583,7 +583,7 @@ test("B-2 (Phase A slice): ci:needs-spec with only an empty page blocks ready, n
   assert.ok(assessment.coverageReasons.includes("page_empty"));
 });
 
-test("Phase A: gaps carry the confirmed evidence class (N1)", () => {
+test("Phase A/L1-B: gaps carry honest evidence classes (N1)", () => {
   const ingest = issueFixture("jira-issue-basic.json");
   const page = pageFixture("page-v4.json");
   const gaps = runRules(
@@ -597,7 +597,14 @@ test("Phase A: gaps carry the confirmed evidence class (N1)", () => {
   );
   assert.ok(gaps.length > 0);
   for (const gap of gaps) {
-    assert.equal(gap.evidenceClass, "confirmed");
+    // L1-B: closedDependency cites a linked issue never read as the user,
+    // so it is potential (requires_human_validation), never confirmed.
+    // Every other rule gap keeps confirmed.
+    assert.equal(
+      gap.evidenceClass,
+      gap.ruleId === "closedDependency" ? "requires_human_validation" : "confirmed",
+      gap.ruleId,
+    );
   }
 });
 
@@ -655,6 +662,8 @@ test("A-4 extended: visible gap with complete coverage is needs_attention with a
     }),
   );
   assert.ok(gaps.length > 0);
+  // L1-B: assessFrom filters the non-confirmed closedDependency gap (potential);
+  // the confirmed outdatedDocument gap still grounds needs_attention here.
   const assessment = assessFrom({
     workItemId: ingest.record.id,
     cloudId: "cloud-1",
@@ -665,8 +674,8 @@ test("A-4 extended: visible gap with complete coverage is needs_attention with a
   assert.equal(assessment.detection, "gaps_found");
   assert.equal(assessment.state, "needs_attention");
   assert.ok(assessment.score !== null && assessment.score < 1);
-  assert.deepEqual(assessment.coverageReasons, []);
-  assert.equal(assessment.evidenceClass, "confirmed");
+  assert.deepEqual(assessment.coverageReasons, ["hidden_gaps_present"]);
+  assert.equal(assessment.evidenceClass, "incomplete");
 });
 
 test("A-4 extended: visible gap with incomplete coverage keeps needs_attention and reasons", () => {

@@ -267,7 +267,7 @@ export async function loadIssueContext(
     cloudId,
     lastCheckedAt,
     discoveryFailed,
-    descriptionUnavailable: false,
+    descriptionUnavailable: issueIngest.descriptionState !== "present", // L1-A: derived; absent/unreadable blocks ready
     needsSpec: issueIngest.labels.includes(POLICY_V1.needsSpecLabel),
     ...(degradedReason === undefined ? {} : { degradedReason }),
     ...(errorCode === undefined ? {} : { errorCode }),

@@ -63,6 +63,15 @@ export interface SourceRecord {
    * Only meaningful for Confluence pages; `false` for 404 placeholders.
    */
   hasContent?: boolean;
+  /**
+   * Confluence native `status` (e.g. "current", "archived", "draft"),
+   * preserved verbatim from ingest (L1-C). Optional: rows written before L1
+   * have no value, and absence means "not captured", never a state. No rule
+   * reads this field yet; it is provenance only.
+   */
+  confluenceStatus?: string | null;
+  /** Confluence native `subtype` (e.g. "page", "blogpost"), preserved verbatim (L1-C). */
+  confluenceSubtype?: string | null;
 }
 
 export interface ContextEntity {
@@ -172,11 +181,13 @@ export interface ContextGap {
   /** Non-empty by invariant. A gap without evidence is never stored. */
   evidenceIds: string[];
   /**
-   * Producer-set certainty class (decision N1). Every gap the rules produce
-   * today is `confirmed`: its evidence was verified in this request, or it
-   would not be shown (P11). Optional only so that rows stored before Phase A
-   still parse; absence reads as `confirmed` for a stored gap, because a gap
-   was only ever stored from verified evidence.
+   * Producer-set certainty class (decision N1). A gap is `confirmed` only
+   * when every evidence item was read as the user in this request (P11).
+   * `closedDependency` cannot verify the linked issue as the user, so it
+   * produces `requires_human_validation` (L1-B): potential, never shown as
+   * confirmed. Optional only so that rows stored before Phase A still parse;
+   * absence reads as `confirmed` for a stored gap, because a gap was only
+   * ever stored from verified evidence.
    */
   evidenceClass?: EvidenceClass;
   ruleId: string;

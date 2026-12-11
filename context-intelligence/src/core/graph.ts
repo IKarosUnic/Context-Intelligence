@@ -46,26 +46,52 @@ function issueKeyOf(record: SourceRecord): string {
   return record.sourceId.toUpperCase();
 }
 
-/** Map a Jira issue link to a directed edge, or null when it is not a link we model. */
+const normLabel = (s: string | null | undefined): string =>
+  (s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/** L1-D exact literal tables (normalised inward/outward strings). No substring heuristics. */
+const BLOCKS_LITERALS = new Set(["blocks", "is blocking"]);
+const BLOCKED_BY_LITERALS = new Set(["is blocked by", "blocked by"]);
+const DEPENDS_ON_LITERALS = new Set(["depends on", "depends"]);
+const DEPENDENCY_OF_LITERALS = new Set(["is depended on by", "depended on by"]);
+const RELATES_LITERALS = new Set(["relates to", "relates"]);
+const CLONES_LITERALS = new Set(["clones", "is cloned by", "cloned by", "clone"]);
+
+/**
+ * L1-D: map by EXACT inward/outward literals only. Direction comes from
+ * which literal matched, never from a substring or an assumed direction.
+ * Unknown literal -> linksTo (safe, directionless). Legacy refs without
+ * labels: exact well-known names only. Never invents blocks/dependsOn.
+ */
 export function edgeFromIssueLink(
   link: IssueLinkRef,
   fromKey: string,
 ): { type: RelationshipType; toId: string } | null {
-  const name = link.type.toLowerCase();
   const toId = workEntityId(link.key);
-
-  if (name.includes("blocks") || name.includes("blocked")) {
-    return link.direction === "outward"
-      ? { type: "blocks", toId }
-      : { type: "dependsOn", toId };
+  const inward = normLabel(link.inwardLabel);
+  const outward = normLabel(link.outwardLabel);
+  if (inward || outward) {
+    // Jira: this issue reads its OWN side's label. outwardIssue present =>
+    // outward label describes this -> target ("blocks" = this blocks target).
+    // inwardIssue present => inward label describes target -> this
+    // ("is blocked by" = target blocks this, so this dependsOn target).
+    const isOutward = link.direction === "outward";
+    const isInward = link.direction === "inward";
+    if (BLOCKS_LITERALS.has(outward) && isOutward) return { type: "blocks", toId };
+    if (BLOCKED_BY_LITERALS.has(inward) && isInward) return { type: "dependsOn", toId };
+    if (DEPENDS_ON_LITERALS.has(outward) && isOutward) return { type: "dependsOn", toId };
+    if (DEPENDENCY_OF_LITERALS.has(inward) && isInward) return { type: "blocks", toId };
+    if (RELATES_LITERALS.has(inward) || RELATES_LITERALS.has(outward)) return { type: "linksTo", toId };
+    if (CLONES_LITERALS.has(inward) || CLONES_LITERALS.has(outward)) return { type: "linksTo", toId };
+    // Side label absent or unknown literal: fall through to the legacy
+    // exact-name mapping below instead of discarding a known name.
+    const sideLabel = isOutward ? outward : isInward ? inward : "";
+    if (sideLabel) return { type: "linksTo", toId };
   }
-  if (name.includes("depends")) {
-    return { type: "dependsOn", toId };
-  }
-  if (name.includes("relates") || name.includes("relate") || name.includes("cloners")) {
-    return { type: "linksTo", toId };
-  }
-  return null;
+  const name = normLabel(link.type);
+  if (name === "blocks") return link.direction === "outward" ? { type: "blocks", toId } : { type: "dependsOn", toId };
+  if (name === "depends on") return link.direction === "outward" ? { type: "dependsOn", toId } : { type: "blocks", toId };
+  return { type: "linksTo", toId };
 }
 
 export function buildGraph(input: GraphInput, cloudId: string): GraphBuild {

@@ -109,6 +109,8 @@ export function applySourceVersion(
       existing.truncated !== incoming.truncated,
       existing.lastSeenAt !== incoming.lastSeenAt,
       existing.deleted !== incoming.deleted,
+      existing.confluenceStatus !== incoming.confluenceStatus,
+      existing.confluenceSubtype !== incoming.confluenceSubtype,
     ].some(Boolean);
     return {
       record: {
@@ -121,6 +123,8 @@ export function applySourceVersion(
         truncated: incoming.truncated,
         lastSeenAt: incoming.lastSeenAt,
         deleted: incoming.deleted,
+        confluenceStatus: incoming.confluenceStatus,
+        confluenceSubtype: incoming.confluenceSubtype,
       },
       changed: false,
       refreshed: refreshedFields,

@@ -229,7 +229,9 @@ test("S1–S5: assessment states, score floor and coverage", () => {
   assert.equal(found.state, "needs_attention");
   assert.equal(found.detection, "gaps_found");
   assert.ok(found.score !== null && found.score < 1 && found.score >= 0);
-  assert.equal(found.gapIds.length, 2);
+  // L1-B: closedDependency is potential (requires_human_validation) and is
+  // filtered from scoring; only the confirmed outdatedDocument gap counts.
+  assert.equal(found.gapIds.length, 1);
 
   const unknown = assess("jira:PROJ-42", "cloud-1", [], { ...coverage, pagesUnreadable: 1 }, DETECTED);
   assert.equal(unknown.state, "unknown");

@@ -11,6 +11,7 @@ import { toExplanation } from "./text";
 import { millisBetween } from "./hooks";
 import { POLICY_V1 } from "./policy";
 import type { IssueLinkRef } from "./ingest";
+import type { EvidenceClass } from "./types";
 import type {
   Assessment,
   AssessmentCoverage,
@@ -67,6 +68,7 @@ function makeGap(input: {
   evidenceIds: string[];
   explanation: string;
   detectedAt: string;
+  evidenceClass?: EvidenceClass;
 }): ContextGap | null {
   if (input.evidenceIds.length === 0) {
     return null;
@@ -78,10 +80,10 @@ function makeGap(input: {
     gapType: input.gapType,
     severity: input.severity,
     evidenceIds: input.evidenceIds,
-    // N1: a rule-produced gap is `confirmed` only because its evidence was
-    // verified in this request. Panel delivery re-checks that (P11) before
-    // showing it; an unverified copy stays hidden and is counted, not shown.
-    evidenceClass: "confirmed",
+    // N1/L1-B: `confirmed` only when the producer could verify every
+    // evidence item as the user. closedDependency cannot (the linked issue
+    // was never read as the user), so it passes requires_human_validation.
+    evidenceClass: input.evidenceClass ?? "confirmed",
     ruleId: input.ruleId,
     ruleVersion: POLICY_V1.ruleVersion,
     explanation: toExplanation(input.explanation).value,
@@ -228,16 +230,29 @@ function brokenLinkGaps(ctx: RuleContext): ContextGap[] {
   return gaps;
 }
 
+const normLinkLabel = (s: string | null | undefined): string =>
+  (s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+
+/** L1-B/L1-D: this issue depends on the linked issue, by exact literals; legacy exact names when labels are absent. */
+export function isClosedDependencyLink(link: IssueLinkRef): boolean {
+  const inw = normLinkLabel(link.inwardLabel);
+  const out = normLinkLabel(link.outwardLabel);
+  if (link.direction === "outward") {
+    if (out) return ["depends on", "depends"].includes(out);
+  } else if (link.direction === "inward") {
+    if (inw) return ["is blocked by", "blocked by"].includes(inw);
+  }
+  const name = normLinkLabel(link.type);
+  return (name === "depends on" && link.direction === "outward") || (name === "blocks" && link.direction === "inward");
+}
+
 function closedDependencyGaps(ctx: RuleContext): ContextGap[] {
   if (ctx.issue.statusCategory === "done") {
     return [];
   }
   const gaps: ContextGap[] = [];
   for (const link of ctx.linkedIssues) {
-    const isDependency =
-      link.type.includes("depends") ||
-      (link.type.includes("blocks") && link.direction === "inward");
-    if (!isDependency || link.statusCategory !== "done") {
+    if (!isClosedDependencyLink(link) || link.statusCategory !== "done") {
       continue;
     }
     if (link.updatedAt === undefined) {
@@ -254,7 +269,8 @@ function closedDependencyGaps(ctx: RuleContext): ContextGap[] {
       severity: "medium",
       ruleId: "closedDependency",
       evidenceIds: [ctx.issue.id, `jira:${link.key.toUpperCase()}`],
-      explanation: `Dependency ${link.key} is done and changed after this issue. Re-check the acceptance criteria.`,
+      evidenceClass: "requires_human_validation",
+      explanation: `Possible dependency ${link.key} is done and changed after this issue (not verified as you; check it). Re-check the acceptance criteria.`,
       detectedAt: ctx.detectedAt,
     });
     if (gap !== null) {
@@ -413,6 +429,18 @@ export function normaliseCoverage(
 }
 
 export function assessFrom(input: AssessInput): Assessment {
+  // L1-B review B2/X2: never score a non-confirmed gap as a finding. A
+  // closedDependency stored by an older build (evidenceClass undefined or
+  // requires_human_validation) must not ground needs_attention/score here
+  // either; panel delivery already hides it and reports it via hasHiddenGaps.
+  const visibleGaps = input.gaps.filter(
+    (gap) => gap.evidenceClass !== "requires_human_validation" && gap.ruleId !== "closedDependency",
+  );
+  const effectiveInput: AssessInput =
+    visibleGaps.length === input.gaps.length
+      ? input
+      : { ...input, gaps: visibleGaps, hasHiddenGaps: input.hasHiddenGaps ?? true };
+  input = effectiveInput;
   const coverage = normaliseCoverage(input.coverage);
   const reasons = new Set<CoverageReason>();
 

@@ -29,10 +29,16 @@ export interface IngestContext {
   accountId?: string | null;
 }
 
+export type DescriptionState = "present" | "absent" | "unreadable";
+
 export interface IssueLinkRef {
   key: string;
-  /** Raw link type name, lower-cased later: blocks, depends on, relates to… */
+  /** Raw link type name, lower-cased later: blocks, depends on, relates to… Kept for hashing/back-compat. */
   type: string;
+  /** Exact inward literal from the payload type (L1-D), or null when absent. Never guessed. */
+  inwardLabel?: string | null;
+  /** Exact outward literal from the payload type (L1-D), or null when absent. Never guessed. */
+  outwardLabel?: string | null;
   direction: "inward" | "outward";
   /** Present when the payload included the linked issue's status. */
   statusCategory?: StatusCategory | null;
@@ -50,6 +56,14 @@ export interface IssueIngest {
    * The text itself is never stored beyond the existing excerpt rules.
    */
   descriptionEmpty: boolean;
+  /**
+   * L1-A state fact: "present" field read (may be empty/null text),
+   * "absent" field key missing (not on screen / not requested / filtered),
+   * "unreadable" field present but malformed/non-ADF. Only "present" lets
+   * the panel claim the description was checked. Absent/unreadable must
+   * yield unknown + insufficient_evidence, never treated as empty.
+   */
+  descriptionState: DescriptionState;
   links: IssueLinkRef[];
   pageRefs: PageLink[];
   /** Referenced pages dropped by the per-issue cap (known before slicing). */
@@ -127,6 +141,8 @@ export function missingPageRecord(
     deleted: false,
     truncated: false,
     hasContent: false,
+    confluenceStatus: null,
+    confluenceSubtype: null,
   };
 }
 
@@ -149,6 +165,22 @@ export function linkedPageRecord(
 }
 
 /** Jira issue JSON (REST v3) plus optional remote links. */
+function descriptionStateOf(fields: Record<string, unknown>, descriptionText: string): DescriptionState {
+  if (!("description" in fields)) return "absent";
+  const d = fields.description;
+  if (d === null) return "present"; // explicitly null: field present, no text (D6 empty)
+  if (typeof d === "string") {
+    // Plain-string form is readable only when it yields text; an empty /
+    // whitespace string carries no description the extractor can prove.
+    return normaliseLines(descriptionText).length > 0 ? "present" : "unreadable";
+  }
+  if (isRecord(d)) {
+    if (d.type === "doc" || Array.isArray(d.content)) return "present";
+    return "unreadable";
+  }
+  return "unreadable";
+}
+
 export function ingestJiraIssue(
   input: { issue: unknown; remoteLinks?: unknown },
   context: IngestContext,
@@ -164,7 +196,15 @@ export function ingestJiraIssue(
 
   const summary = str(fields.summary) ?? "";
   const descriptionNode = fields.description;
-  const descriptionText = isRecord(descriptionNode) ? adfToText(descriptionNode) : "";
+  // Plain-string descriptions (non-ADF runtimes) are readable text as-is;
+  // adfToText only understands ADF nodes. This keeps L1-A state and the
+  // extracted text in agreement (review A1).
+  const descriptionText =
+    typeof descriptionNode === "string"
+      ? descriptionNode
+      : isRecord(descriptionNode)
+        ? adfToText(descriptionNode)
+        : "";
   const labels = asArray(fields.labels)
     .filter((l): l is string => typeof l === "string")
     .slice(0, 200);
@@ -192,9 +232,12 @@ export function ingestJiraIssue(
       continue;
     }
     const targetFields = isRecord(target) && isRecord(target.fields) ? target.fields : {};
+    const rawType = isRecord(raw.type) ? raw.type : {};
     links.push({
       key: targetKey,
       type: type.toLowerCase(),
+      inwardLabel: str(rawType.inward),
+      outwardLabel: str(rawType.outward),
       direction: outward !== null ? "outward" : "inward",
       statusCategory: statusCategoryOf(
         isRecord(targetFields.status) ? targetFields.status.statusCategory : null,
@@ -240,7 +283,12 @@ export function ingestJiraIssue(
     assigneeAccountId,
     labels,
     links: [
-      ...links.map((l) => ({ key: l.key, type: l.type })),
+      ...links.map((l) => ({
+        key: l.key,
+        // L1-D review X1: hash the exact literals + direction so a literal
+        // change is a content change, not a silent same-hash refresh.
+        type: `${l.type}|${l.direction}|${(l.inwardLabel ?? "").trim().toLowerCase()}|${(l.outwardLabel ?? "").trim().toLowerCase()}`,
+      })),
       ...pageRefs.map((p) => ({ key: `page:${p.pageId}`, type: "documents" })),
     ],
   });
@@ -272,6 +320,7 @@ export function ingestJiraIssue(
     issueType,
     descriptionText,
     descriptionEmpty: normaliseLines(descriptionText).length === 0,
+    descriptionState: descriptionStateOf(fields, descriptionText),
     links,
     pageRefs: pageRefs.slice(0, POLICY_V1.maxPagesPerIssue),
     // Computed before the slice above discards the information: the count of
@@ -339,6 +388,8 @@ export function ingestConfluencePage(input: unknown, context: IngestContext): Pa
     deleted: false,
     truncated: false,
     hasContent: bodyState === "present" && normaliseLines(bodyText).length > 0,
+    confluenceStatus: str(input.status),
+    confluenceSubtype: str(input.subtype),
   };
 
   return { record };

@@ -1,0 +1,18 @@
+[
+  {
+    "id": 1,
+    "globalId": "appId=00000000-0000-0000-0000-000000000000&pageId=12345",
+    "object": {
+      "url": "https://team.atlassian.net/wiki/spaces/PAY/pages/12345/Payments+spec",
+      "title": "Payments spec"
+    }
+  },
+  {
+    "id": 2,
+    "globalId": "appId=00000000-0000-0000-0000-000000000000&pageId=67890",
+    "object": {
+      "url": "https://team.atlassian.net/wiki/spaces/PAY/pages/67890/Retry+rules",
+      "title": "Retry rules"
+    }
+  }
+]

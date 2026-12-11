@@ -1,0 +1,218 @@
+/**
+ * Delivery assembly for the issue panel (steps 2.2–2.5, rules P3/P11).
+ *
+ * A stored gap is a candidate. It reaches the UI only if every evidence source
+ * was verified by this user in this request. The rest are counted, never shown.
+ *
+ * Step 2.6 adds three honest fields: the previous check time, a count of the
+ * evidence items that were suppressed, and a machine code for a degraded
+ * answer. The code keeps our own refusal apart from an upstream status.
+ */
+
+import { assessFrom, evidenceFromRecord, hasUsefulContent } from "./rules";
+import type { ReasonCode } from "./authz";
+import type {
+  Assessment,
+  AssessmentCoverage,
+  ContextGap,
+  EvidenceRef,
+  GapType,
+  Severity,
+  SourceRecord,
+} from "./types";
+
+export interface PanelGap {
+  id: string;
+  gapType: GapType;
+  severity: Severity;
+  explanation: string;
+  ruleId: string;
+  ruleVersion: string;
+  detectedAt: string;
+  evidence: EvidenceRef[];
+  /** Certainty class of the finding (decision N1). Absent on legacy rows. */
+  evidenceClass?: string;
+}
+
+export interface IssueContextResponse {
+  issue: { key: string; summary: string | null; url: string; updatedAt: string } | null;
+  assessment: Assessment | null;
+  gaps: PanelGap[];
+  /** Gaps not shown because their evidence was not verified in this request. */
+  hiddenGapCount: number;
+  /** Evidence items dropped for the same reason. */
+  suppressedEvidenceCount: number;
+  coverage: AssessmentCoverage;
+  identityMode: "asUser";
+  checkedAt: string;
+  /** Previous stored check for this issue, if any. */
+  lastCheckedAt: string | null;
+  /** Our own code for a degraded answer. Absent on success. */
+  errorCode?: ReasonCode;
+  /** HTTP equivalent of `errorCode`, for a future HTTP surface. */
+  httpStatus?: 403 | 404 | 503;
+  degradedReason?: string;
+}
+
+export interface BuildIssueContextInput {
+  issue: SourceRecord | null;
+  pages: SourceRecord[];
+  gaps: ContextGap[];
+  coverage: AssessmentCoverage;
+  /** Source ids this user proved readable in this request (P11). */
+  verifiedSourceIds: ReadonlySet<string>;
+  checkedAt: string;
+  cloudId: string;
+  lastCheckedAt?: string | null;
+  degradedReason?: string;
+  errorCode?: ReasonCode;
+  httpStatus?: 403 | 404 | 503;
+  /** True when remote-link discovery failed in this request. */
+  discoveryFailed?: boolean;
+  /** True when the issue description was requested but absent from the read. */
+  descriptionUnavailable?: boolean;
+  /** True when this request carried the `ci:needs-spec` label. */
+  needsSpec?: boolean;
+}
+
+export function buildIssueContextResponse(input: BuildIssueContextInput): IssueContextResponse {
+  const base: Pick<
+    IssueContextResponse,
+    "identityMode" | "checkedAt" | "lastCheckedAt"
+  > = {
+    identityMode: "asUser",
+    checkedAt: input.checkedAt,
+    lastCheckedAt: input.lastCheckedAt ?? null,
+  };
+
+  if (input.issue === null) {
+    return {
+      ...base,
+      issue: null,
+      assessment: null,
+      gaps: [],
+      hiddenGapCount: 0,
+      suppressedEvidenceCount: 0,
+      coverage: input.coverage,
+      ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
+      ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
+      ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
+    };
+  }
+
+  const records = new Map<string, SourceRecord>();
+  records.set(input.issue.id, input.issue);
+  for (const page of input.pages) {
+    records.set(page.id, page);
+  }
+
+  const visible: PanelGap[] = [];
+  let hidden = 0;
+  let suppressedEvidence = 0;
+
+  for (const gap of input.gaps) {
+    if (gap.resolvedAt !== undefined || gap.supersededById !== undefined) {
+      continue;
+    }
+    const fullyVerified = gap.evidenceIds.every((id) => input.verifiedSourceIds.has(id));
+    const evidence = gap.evidenceIds.map((id) => {
+      const record = records.get(id);
+      return record === undefined ? null : evidenceFromRecord(record);
+    });
+
+    if (!fullyVerified || evidence.some((item) => item === null)) {
+      hidden += 1;
+      suppressedEvidence += gap.evidenceIds.length;
+      continue;
+    }
+
+    visible.push({
+      id: gap.id,
+      gapType: gap.gapType,
+      severity: gap.severity,
+      explanation: gap.explanation,
+      ruleId: gap.ruleId,
+      ruleVersion: gap.ruleVersion,
+      detectedAt: gap.detectedAt,
+      evidence: evidence as EvidenceRef[],
+      ...(gap.evidenceClass === undefined ? {} : { evidenceClass: gap.evidenceClass }),
+    });
+  }
+
+  const expectedEvidencePresent =
+    input.needsSpec !== true ||
+    input.pages.some((page) => hasUsefulContent(page));
+
+  const assessment = assessFrom({
+    workItemId: input.issue.id,
+    cloudId: input.cloudId,
+    gaps: input.gaps.filter((gap) => visible.some((item) => item.id === gap.id)),
+    coverage: input.coverage,
+    computedAt: input.checkedAt,
+    expectedEvidencePresent,
+    hasHiddenGaps: hidden > 0,
+    discoveryFailed: input.discoveryFailed === true,
+    descriptionUnavailable: input.descriptionUnavailable === true,
+  });
+
+  return {
+    ...base,
+    issue: {
+      key: input.issue.sourceId,
+      summary: input.issue.title,
+      url: input.issue.url,
+      updatedAt: input.issue.sourceUpdatedAt,
+    },
+    assessment,
+    gaps: visible,
+    hiddenGapCount: hidden,
+    suppressedEvidenceCount: suppressedEvidence,
+    coverage: input.coverage,
+    ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
+    ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
+    ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
+  };
+}
+
+export interface DegradedOptions {
+  code?: ReasonCode;
+  httpStatus?: 403 | 404 | 503;
+  lastCheckedAt?: string | null;
+}
+
+/**
+ * A response that claims nothing. No issue, no assessment, no gap, no id.
+ * `coverage.pagesUnreadable` is 1 so the UI cannot read it as success.
+ */
+export function degradedResponse(
+  checkedAt: string,
+  reason: string,
+  options: DegradedOptions = {},
+): IssueContextResponse {
+  return {
+    issue: null,
+    assessment: null,
+    gaps: [],
+    hiddenGapCount: 0,
+    suppressedEvidenceCount: 0,
+        coverage: {
+      issueRead: 0,
+      pagesWithContent: 0,
+      pagesEmpty: 0,
+      pagesBodyUnavailable: 0,
+      pagesNotFound: 0,
+      pagesForbidden: 0,
+      pagesUnreadable: 1,
+      pagesNotChecked: 0,
+      linksTruncated: false,
+      pagesTruncated: false,
+      truncated: false,
+    },
+    identityMode: "asUser",
+    checkedAt,
+    lastCheckedAt: options.lastCheckedAt ?? null,
+    ...(options.code === undefined ? {} : { errorCode: options.code }),
+    ...(options.httpStatus === undefined ? {} : { httpStatus: options.httpStatus }),
+    degradedReason: reason,
+  };
+}

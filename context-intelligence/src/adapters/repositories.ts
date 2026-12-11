@@ -1,0 +1,215 @@
+/**
+ * Typed repositories over the tenant-bound entity store (steps 2.2–2.6).
+ *
+ * Rules honoured here:
+ * - Source writes are versioned: same hash means no new generation; a
+ *   same-hash refresh of content facts (hasContent, bodyState, truncated,
+ *   lastSeenAt) is still written (M-1), and an unchanged row is not written.
+ * - Edges keep history: a re-observed valid edge is refreshed, a closed one is
+ *   reopened with a new window, a missing one is closed with `validTo`.
+ * - Gaps are superseded, never deleted (DATA_MODEL invariant 4).
+ * - Signals are inserted once, by a content fingerprint, then updated in place.
+ * - Impact reports are inserted once per signal (dedupe by id).
+ */
+
+import { applySourceVersion } from "../core/versioning";
+import { applyEdgeObservation, edgePrefix } from "../core/graph";
+import { POLICY_V1 } from "../core/policy";
+import type {
+  Assessment,
+  ContextEntity,
+  ContextGap,
+  ImpactReport,
+  Relationship,
+  Signal,
+  SourceRecord,
+} from "../core/types";
+import type { EntityStore } from "./store";
+
+export interface SaveSourceResult {
+  record: SourceRecord;
+  /** True only when the content hash changed (new generation). */
+  changed: boolean;
+  /** True when the row was written without a hash change (M-1 refresh). */
+  refreshed?: boolean;
+}
+
+export interface Repositories {
+  sources: {
+    save(incoming: SourceRecord): Promise<SaveSourceResult>;
+    get(id: string): Promise<SourceRecord | null>;
+  };
+  entities: {
+    save(entity: ContextEntity): Promise<void>;
+  };
+  edges: {
+    save(edge: Relationship): Promise<Relationship>;
+    listFrom(entityId: string): Promise<Relationship[]>;
+    /** Every stored edge, capped. `truncated` means the cap was reached. */
+    listAll(limit?: number): Promise<{ edges: Relationship[]; truncated: boolean }>;
+  };
+  gaps: {
+    save(gap: ContextGap): Promise<void>;
+    listByWorkItem(workItemId: string): Promise<ContextGap[]>;
+    supersede(gapId: string, byGapId: string): Promise<void>;
+    resolve(gapId: string, at: string): Promise<void>;
+  };
+  assessments: {
+    save(assessment: Assessment): Promise<void>;
+    get(workItemId: string): Promise<Assessment | null>;
+  };
+  signals: {
+    putIfAbsent(signal: Signal): Promise<boolean>;
+    save(signal: Signal): Promise<void>;
+    get(id: string): Promise<Signal | null>;
+  };
+  impacts: {
+    save(report: ImpactReport): Promise<void>;
+    /** Write once per report id. True when this call stored the row. */
+    saveOnce(report: ImpactReport): Promise<boolean>;
+    get(id: string): Promise<ImpactReport | null>;
+    listByTrigger(triggerSourceId: string): Promise<ImpactReport[]>;
+  };
+}
+
+export function createRepositories(store: EntityStore): Repositories {
+  return {
+    sources: {
+      async save(incoming) {
+        const existing = (await store.get<Record<string, unknown>>("ci-source", incoming.id)) as
+          | SourceRecord
+          | undefined;
+        const result = applySourceVersion(existing ?? null, incoming);
+        // M-1: a same-hash refresh still persists its content facts; only a
+        // row with nothing new skips the write.
+        if (!result.changed && !result.refreshed) {
+          return { record: result.record, changed: false, refreshed: false };
+        }
+        await store.put("ci-source", incoming.id, result.record as unknown as Record<string, unknown>);
+        return { record: result.record, changed: result.changed, refreshed: result.refreshed };
+      },
+      async get(id) {
+        const row = await store.get<Record<string, unknown>>("ci-source", id);
+        return (row as unknown as SourceRecord | undefined) ?? null;
+      },
+    },
+
+    entities: {
+      async save(entity) {
+        await store.put("ci-entity", entity.id, entity as unknown as Record<string, unknown>);
+      },
+    },
+
+    edges: {
+      async save(edge) {
+        const existing = (await store.get<Record<string, unknown>>("ci-edge", edge.id)) as
+          | Relationship
+          | undefined;
+        const next = applyEdgeObservation(existing ?? null, edge);
+        await store.put("ci-edge", next.id, next as unknown as Record<string, unknown>);
+        return next;
+      },
+      async listFrom(entityId) {
+        const rows = await store.list<Record<string, unknown>>("ci-edge", edgePrefix(entityId), 200);
+        return rows as unknown as Relationship[];
+      },
+      async listAll(limit = POLICY_V1.maxGraphEdgesRead) {
+        const result = await store.listWithMeta<Record<string, unknown>>("ci-edge", "", limit);
+        return {
+          edges: result.rows as unknown as Relationship[],
+          truncated: result.truncated,
+        };
+      },
+    },
+
+    gaps: {
+      async save(gap) {
+        await store.put("ci-gap", gap.id, gap as unknown as Record<string, unknown>);
+      },
+      async listByWorkItem(workItemId) {
+        const rows = await store.list<Record<string, unknown>>("ci-gap", `gap:${workItemId}:`, 100);
+        return rows as unknown as ContextGap[];
+      },
+      async supersede(gapId, byGapId) {
+        const existing = (await store.get<Record<string, unknown>>("ci-gap", gapId)) as
+          | ContextGap
+          | undefined;
+        if (existing === undefined || existing.supersededById !== undefined) {
+          return;
+        }
+        await store.put("ci-gap", gapId, {
+          ...existing,
+          supersededById: byGapId,
+        } as unknown as Record<string, unknown>);
+      },
+      async resolve(gapId, at) {
+        const existing = (await store.get<Record<string, unknown>>("ci-gap", gapId)) as
+          | ContextGap
+          | undefined;
+        if (existing === undefined || existing.resolvedAt !== undefined) {
+          return;
+        }
+        await store.put("ci-gap", gapId, {
+          ...existing,
+          resolvedAt: at,
+        } as unknown as Record<string, unknown>);
+      },
+    },
+
+    assessments: {
+      async save(assessment) {
+        await store.put(
+          "ci-assessment",
+          assessment.workItemId,
+          assessment as unknown as Record<string, unknown>,
+        );
+      },
+      async get(workItemId) {
+        const row = await store.get<Record<string, unknown>>("ci-assessment", workItemId);
+        return (row as unknown as Assessment | undefined) ?? null;
+      },
+    },
+
+    signals: {
+      async putIfAbsent(signal) {
+        return store.putIfAbsent(
+          "ci-signal",
+          signal.id,
+          signal as unknown as Record<string, unknown>,
+        );
+      },
+      async save(signal) {
+        await store.put("ci-signal", signal.id, signal as unknown as Record<string, unknown>);
+      },
+      async get(id) {
+        const row = await store.get<Record<string, unknown>>("ci-signal", id);
+        return (row as unknown as Signal | undefined) ?? null;
+      },
+    },
+
+    impacts: {
+      async save(report) {
+        await store.put("ci-impact", report.id, report as unknown as Record<string, unknown>);
+      },
+      async saveOnce(report) {
+        return store.putIfAbsent(
+          "ci-impact",
+          report.id,
+          report as unknown as Record<string, unknown>,
+        );
+      },
+      async get(id) {
+        const row = await store.get<Record<string, unknown>>("ci-impact", id);
+        return (row as unknown as ImpactReport | undefined) ?? null;
+      },
+      async listByTrigger(triggerSourceId) {
+        const rows = await store.list<Record<string, unknown>>(
+          "ci-impact",
+          `${triggerSourceId}:`,
+          POLICY_V1.maxSignalsPerRead,
+        );
+        return rows as unknown as ImpactReport[];
+      },
+    },
+  };
+}

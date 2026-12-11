@@ -1,0 +1,25 @@
+{
+  "name": "context-intelligence",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Context Intelligence — proactive contextual intelligence layer for Atlassian (Forge). Task 1: foundation only.",
+  "main": "src/index.ts",
+  "scripts": {
+    "build:backend": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p static/main-custom-ui/tsconfig.json --noEmit",
+    "test": "node --experimental-strip-types --import ./test/ts-resolve-loader.mjs --test test/*.test.ts",
+    "lint:forge": "forge lint --non-interactive"
+  },
+  "dependencies": {
+    "@forge/api": "8.6.0",
+    "@forge/kvs": "2.1.4",
+    "@forge/resolver": "2.0.2"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  }
+}

@@ -1,0 +1,1 @@
+{"root":["./src/vite-env.d.ts","./src/global/app.tsx","./src/global/index.tsx","./src/panel/app.tsx","./src/panel/index.tsx","./src/shared/contextpanel.tsx","./src/shared/healthcard.tsx","./src/shared/context.ts","./src/shared/health.ts","./vite.config.ts"],"version":"5.9.3"}

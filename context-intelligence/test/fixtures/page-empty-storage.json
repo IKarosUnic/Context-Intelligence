@@ -1,0 +1,14 @@
+{
+  "id": "55555",
+  "status": "current",
+  "title": "Project plan template",
+  "spaceId": "98305",
+  "version": { "number": 1, "createdAt": "2026-12-09T10:04:00.000Z" },
+  "body": {
+    "storage": {
+      "representation": "storage",
+      "value": "<p>   </p>"
+    }
+  },
+  "_links": { "webui": "/wiki/spaces/PAY/pages/55555/Project+plan+template" }
+}

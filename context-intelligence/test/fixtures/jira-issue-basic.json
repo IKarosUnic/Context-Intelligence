@@ -1,0 +1,78 @@
+{
+  "id": "10042",
+  "key": "PROJ-42",
+  "self": "https://team.atlassian.net/rest/api/3/issue/10042",
+  "fields": {
+    "summary": "Checkout fails for saved cards",
+    "description": {
+      "type": "doc",
+      "version": 1,
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            { "type": "text", "text": "When a saved card is used, checkout fails with a timeout." }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            { "type": "text", "text": "Spec: " },
+            {
+              "type": "text",
+              "text": "Payments spec",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "https://team.atlassian.net/wiki/spaces/PAY/pages/12345/Payments+spec"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                { "type": "paragraph", "content": [{ "type": "text", "text": "Retry once, then fail." }] }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "status": { "name": "In Progress", "statusCategory": { "key": "indeterminate" } },
+    "assignee": { "accountId": "acct-anna" },
+    "issuetype": { "name": "Story" },
+    "labels": ["payments"],
+    "updated": "2026-12-02T08:11:00.000Z",
+    "issuelinks": [
+      {
+        "id": "1",
+        "type": { "name": "Blocks", "inward": "is blocked by", "outward": "blocks" },
+        "outwardIssue": {
+          "key": "PROJ-43",
+          "fields": {
+            "status": { "statusCategory": { "key": "new" } },
+            "updated": "2026-12-01T09:00:00.000Z"
+          }
+        }
+      },
+      {
+        "id": "2",
+        "type": { "name": "Blocks", "inward": "is blocked by", "outward": "blocks" },
+        "inwardIssue": {
+          "key": "PROJ-40",
+          "fields": {
+            "status": { "statusCategory": { "key": "done" } },
+            "updated": "2026-12-05T09:00:00.000Z"
+          }
+        }
+      }
+    ]
+  }
+}

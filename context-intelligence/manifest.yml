@@ -1,0 +1,89 @@
+# Context Intelligence — Forge manifest.
+# Phase 0 source of truth: ../PRODUCT_SPECIFICATION.md, ../TECHNICAL_ARCHITECTURE.md,
+# ../ATLASSIAN_FEASIBILITY.md, ../DATA_MODEL.md, ../IMPLEMENTATION_ROADMAP.md
+#
+# TASK 2.6 SCOPE: issue panel + global page (Custom UI), one resolver function,
+# and product triggers for Jira issues and Confluence pages. Read-only app: no
+# write scopes, no automatic writes to Jira or Confluence.
+#
+# app.id: an ARI id is present. It was not created in this session, and no deploy
+# has been checked. Confirm it belongs to this app before any deploy
+# (see TASK_2_STEP_2_6_REPORT.md, live checklist).
+app:
+  id: ari:cloud:ecosystem::app/f5b21a9d-2841-4490-b0d1-5281f5b1c406
+  licensing:
+    enabled: true
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+
+modules:
+  jira:issuePanel:
+    - key: ci-issue-panel
+      resource: main-custom-ui/panel
+      resolver:
+        function: resolver
+      viewportSize: medium
+      title: Context Intelligence
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  jira:globalPage:
+    - key: ci-global-page
+      resource: main-custom-ui/global
+      resolver:
+        function: resolver
+      layout: native
+      title: Context Intelligence
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: jira-events
+      handler: index.jiraEventsHandler
+    - key: confluence-events
+      handler: index.confluenceEventsHandler
+  # Product events. Delivery requires the app to be installed in that product:
+  # Jira events need a Jira install, page events need a Confluence install.
+  # Unverified live: see TASK_2_STEP_2_6_REPORT.md.
+  #
+  # avi:confluence:deleted:page is intentionally absent. The platform requires
+  # write:confluence-content for that event, which is outside the approved
+  # read-only scope set (TASK_2_FORGE_LINT_INVESTIGATION.md). A page deletion is
+  # found on a later page read as a broken link (404), not by an event.
+  trigger:
+    - key: ci-jira-events
+      function: jira-events
+      events:
+        - avi:jira:created:issue
+        - avi:jira:updated:issue
+        - avi:jira:deleted:issue
+    - key: ci-confluence-events
+      function: confluence-events
+      events:
+        - avi:confluence:created:page
+        - avi:confluence:updated:page
+
+resources:
+  - key: main-custom-ui
+    path: static/main-custom-ui/build
+    entry:
+      panel: panel.html
+      global: global.html
+
+# Scopes, one reason each (TASK_2_APPROVED_SPEC.md Section 1).
+# - read:jira-work: read the issue, its links and remote links as the user; the
+#   Jira issue events require it.
+# - read:confluence-content.summary: page metadata, and the scope the Confluence
+#   page events require.
+# - read:page:confluence: page body for hashing and excerpts. Documented as the
+#   v2 page scope; NOT yet confirmed by forge lint or a live call.
+# - storage:app: source records, graph, gaps, signals, impacts and audit rows.
+# No search scope: the app never searches or lists pages.
+# No write scope: every product call is a GET. The four scopes below are the
+# approved set (TASK_2_APPROVED_SPEC.md Section 1). Do not add a scope without
+# explicit approval.
+permissions:
+  scopes:
+    - read:jira-work
+    - read:confluence-content.summary
+    - read:page:confluence
+    - storage:app

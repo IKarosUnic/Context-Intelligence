@@ -1,0 +1,6 @@
+node_modules/
+dist/
+static/main-custom-ui/build/
+static/main-custom-ui/node_modules/
+.env
+*.log

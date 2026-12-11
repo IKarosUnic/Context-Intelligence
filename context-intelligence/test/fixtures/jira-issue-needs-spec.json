@@ -1,0 +1,15 @@
+{
+  "id": "10044",
+  "key": "PROJ-44",
+  "self": "https://team.atlassian.net/rest/api/3/issue/10044",
+  "fields": {
+    "summary": "Split the payments service",
+    "description": { "type": "doc", "version": 1, "content": [] },
+    "status": { "name": "To Do", "statusCategory": { "key": "new" } },
+    "assignee": null,
+    "issuetype": { "name": "Story" },
+    "labels": ["ci:needs-spec"],
+    "updated": "2026-12-03T07:00:00.000Z",
+    "issuelinks": []
+  }
+}

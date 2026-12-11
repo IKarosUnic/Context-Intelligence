@@ -1,0 +1,14 @@
+{
+  "id": "12345",
+  "status": "current",
+  "title": "Payments spec",
+  "spaceId": "98305",
+  "version": { "number": 4, "createdAt": "2026-12-09T10:04:00.000Z" },
+  "body": {
+    "storage": {
+      "representation": "storage",
+      "value": "<h2>Retry rules</h2><p>Retry three times, then show an error.</p><p>Ampersand &amp; quote test.</p>"
+    }
+  },
+  "_links": { "webui": "/wiki/spaces/PAY/pages/12345/Payments+spec" }
+}

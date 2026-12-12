@@ -1,17 +1,24 @@
 /**
- * Rovo action / MCP tool entry point (L3).
+ * Rovo action / MCP tool entry point (L3/L7).
  *
  * The manifest exposes four read-only actions. This handler is the only door:
  * it validates the installation, performs one real `asUser` read, then runs the
  * pure tool. A failed user read means the new permission state is unknown, so
  * the tool does not run at all.
  *
+ * L7: a call that names an issue is hydrated first, with the exact read the
+ * issue panel uses. The tools stay pure: they receive verified gaps, edges and
+ * section trees, never a bare id they would have to resolve themselves.
+ *
  * No write path exists in this file, and none of the tools it calls has one.
  */
 
 import api, { route } from "@forge/api";
 import { cloudIdFromContext } from "../core/events";
+import type { HydratedIssueContext } from "../core/hydration";
 import { createRovoToolkit, type RovoInvocationOutcome } from "../rovo/mcp";
+import { hydratedPayload } from "../rovo/hydrate";
+import { loadIssueContextDetailed } from "../adapters/forgeContext";
 
 /**
  * Real user-identity read. Forge throws or returns a non-ok status when the
@@ -30,6 +37,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object";
 }
 
+const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/i;
+
+/** The issue key a caller named, from any of the manifest input names. */
+function issueKeyFrom(args: Readonly<Record<string, unknown>>): string | null {
+  const raw =
+    typeof args.issueKey === "string"
+      ? args.issueKey
+      : typeof args.issueId === "string"
+        ? args.issueId
+        : typeof args.issueIdOrKey === "string"
+          ? args.issueIdOrKey
+          : null;
+  if (raw === null) {
+    return null;
+  }
+  const key = raw.trim().toUpperCase();
+  return ISSUE_KEY.test(key) ? key : null;
+}
+
+export interface RovoHydrationInput {
+  issueKey: string;
+  cloudId: string;
+  accountId: string | null;
+  nowIso: string;
+}
+
+/** Injectable for tests: the real read is the panel read. */
+export interface RovoActionDeps {
+  hydrate?: (input: RovoHydrationInput) => Promise<HydratedIssueContext>;
+  now?: () => string;
+  /** Injectable for tests; the real check is one `asUser` read. */
+  asUserCheck?: () => Promise<boolean>;
+}
+
+const HYDRATED_TOOLS = new Set([
+  "get-issue-context-brief",
+  "analyze-blast-radius",
+  "get-blast-radius",
+  "detect-temporal-drift",
+  "explain-section-diff",
+]);
+
 /**
  * Accept both shapes the platform may use: the action key in
  * `payload.context.moduleKey` (the documented Forge shape), or tool fields at
@@ -39,6 +88,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export async function handleRovoAction(
   payload: unknown,
   context?: unknown,
+  deps: RovoActionDeps = {},
 ): Promise<RovoInvocationOutcome> {
   const outer = isRecord(payload) ? payload : {};
   const parameters = isRecord(outer.parameters) ? outer.parameters : outer;
@@ -65,11 +115,15 @@ export async function handleRovoAction(
           : typeof parameters.tool === "string"
             ? parameters.tool
             : "";
+  // The documented Forge shape puts the action inputs at the top level, next
+  // to `context`; the older shapes wrap them. `context` is never an input.
   const args = isRecord(parameters.arguments)
     ? parameters.arguments
     : isRecord(parameters.payload)
       ? parameters.payload
-      : {};
+      : isRecord(outer.parameters)
+        ? parameters
+        : outer;
 
   const accountId =
     typeof handlerContext.accountId === "string"
@@ -78,11 +132,68 @@ export async function handleRovoAction(
         ? payloadContext.accountId
         : undefined;
 
-  const toolkit = createRovoToolkit({ asUserCheck: asUserReadOk, allowedCloudId: cloudId });
-  return toolkit.invoke(tool, args, {
+  let toolArgs: Readonly<Record<string, unknown>> = args;
+  let hydrated: HydratedIssueContext | null = null;
+
+  const issueKey = issueKeyFrom(args);
+  if (issueKey !== null && HYDRATED_TOOLS.has(tool)) {
+    const hydrate = deps.hydrate ?? loadIssueContextDetailed;
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    try {
+      hydrated = await hydrate({
+        issueKey,
+        cloudId,
+        accountId: accountId ?? null,
+        nowIso,
+      });
+    } catch {
+      hydrated = null;
+    }
+    if (hydrated === null) {
+      return { ok: false, tool, reason: "TOOL_FAILED" };
+    }
+    // A degraded read proves nothing. The tool must not run on empty input,
+    // and no title, id or path from the failed read is returned.
+    if (hydrated.response.issue === null) {
+      return {
+        ok: false,
+        tool,
+        reason: hydrated.response.errorCode === "FORBIDDEN" ? "AS_USER_REQUIRED" : "INVALID_INPUT",
+      };
+    }
+    toolArgs = hydratedPayload(tool, hydrated, args) ?? args;
+  }
+
+  const toolkit = createRovoToolkit({
+    asUserCheck: deps.asUserCheck ?? asUserReadOk,
+    allowedCloudId: cloudId,
+  });
+  const outcome = await toolkit.invoke(tool, toolArgs, {
     cloudId,
     ...(accountId === undefined ? {} : { accountId }),
   });
+
+  if (!outcome.ok || hydrated === null) {
+    return outcome;
+  }
+
+  // L7: a caller can see how much verified evidence was suppressed, never what
+  // it was. Counts only, no id, title or path.
+  const result = outcome.invocation.result;
+  const counts =
+    tool === "get-issue-context-brief"
+      ? {
+          hiddenGapCount: hydrated.response.hiddenGapCount,
+          suppressedEvidenceCount: hydrated.response.suppressedEvidenceCount,
+        }
+      : {};
+  return {
+    ok: true,
+    invocation: {
+      ...outcome.invocation,
+      result: { ...(isRecord(result) ? result : { value: result }), ...counts },
+    },
+  };
 }
 
 /** Manifest handler: never throws, always returns a coded result. */

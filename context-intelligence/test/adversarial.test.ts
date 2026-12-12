@@ -364,7 +364,9 @@ test("Rovo: an unknown tool name is refused", async () => {
 test("Rovo action: the platform moduleKey selects the tool", async () => {
   // Live shape: inputs at the top level, action key in payload.context.moduleKey.
   const outcome = await handleRovoAction(
-    { context: { cloudId: CLOUD, moduleKey: "get-issue-context-brief" }, issueId: "CI-1" },
+    // Not an issue key: this test covers dispatch only, so it must not reach
+    // the hydration read (covered by test/rovoHydration.test.ts).
+    { context: { cloudId: CLOUD, moduleKey: "get-issue-context-brief" }, issueId: "not-a-key" },
     { installContext: `ari:cloud:ecosystem::installation/${CLOUD}` },
   );
   assert.equal(outcome.ok, false);

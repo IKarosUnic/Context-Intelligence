@@ -1,5 +1,5 @@
 /**
- * Forge binding for the panel flow (steps 2.2–2.6).
+ * Forge binding for the panel flow (steps 2.2–2.6, L7 hydration).
  *
  * This is the only resolver-side file that talks to Jira, Confluence or Forge
  * storage. Everything it calls is pure and unit-tested with fixtures.
@@ -12,6 +12,10 @@
  * - a page the user may not read is skipped, counted, and never named;
  * - only a confirmed 404 becomes a broken-link gap;
  * - our own problem (no cloudId, bad key, storage down) has its own code.
+ *
+ * L7: one read serves the panel and the Rovo/MCP tools. `loadIssueContext`
+ * keeps its old signature; `loadIssueContextDetailed` returns the same
+ * response plus the raw gaps, verified ids, open edges and section diffs.
  */
 
 import api, { route } from "@forge/api";
@@ -24,7 +28,7 @@ import {
 } from "../core/ingest";
 import { readReferencedPages } from "../core/pageReads";
 import { buildGraph } from "../core/graph";
-import { runRules, temporalDriftFindings } from "../core/rules";
+import { runRules, requirementChangeGap, temporalDriftFindings } from "../core/rules";
 import { blastRadius, temporalDrift } from "../core/propagation";
 import { coalesceGaps } from "../core/relevance";
 import { unknownLinkLiteralTelemetry } from "../core/linkLabels";
@@ -33,6 +37,19 @@ import { buildIssueContextResponse, degradedResponse, type IssueContextResponse 
 import { classifyStatus, denialFor, type ReadOutcome, type ReasonCode } from "../core/authz";
 import { POLICY_V1 } from "../core/policy";
 import type { Assessment, ContextGap, SourceRecord } from "../core/types";
+import {
+  diffSectionDocuments,
+  sectionDocumentId,
+  sectionsFromXhtml,
+  type SectionDocument,
+} from "../core/adfDiff";
+import {
+  emptyHydration,
+  expandVerifiedBlocks,
+  mergeCarriedGaps,
+  type HydratedIssueContext,
+  type SectionTreePair,
+} from "../core/hydration";
 import { createEntityStore } from "./store";
 import { createKvsBackend } from "./kvsBackend";
 import { createRepositories } from "./repositories";
@@ -77,6 +94,23 @@ async function readJson(request: () => Promise<HttpResult>): Promise<ReadResult>
   }
 }
 
+/** Confluence v2 page body, storage format. Null when the shape is absent. */
+function storageBodyOf(body: unknown): string | null {
+  if (body === null || typeof body !== "object") {
+    return null;
+  }
+  const container = (body as { body?: unknown }).body;
+  if (container === null || typeof container !== "object") {
+    return null;
+  }
+  const storage = (container as { storage?: unknown }).storage;
+  if (storage === null || typeof storage !== "object") {
+    return null;
+  }
+  const value = (storage as { value?: unknown }).value;
+  return typeof value === "string" ? value : null;
+}
+
 export interface LoadIssueContextInput {
   issueKey: string;
   cloudId: string;
@@ -93,12 +127,25 @@ export interface LoadIssueContextInput {
 export async function loadIssueContext(
   input: LoadIssueContextInput,
 ): Promise<IssueContextResponse> {
+  return (await loadIssueContextDetailed(input)).response;
+}
+
+/**
+ * L7: the same verified read, with everything a Rovo/MCP tool needs.
+ *
+ * A degraded read returns an empty hydration: no gap, no edge, no record.
+ */
+export async function loadIssueContextDetailed(
+  input: LoadIssueContextInput,
+): Promise<HydratedIssueContext> {
   const { issueKey, cloudId, accountId, nowIso } = input;
   if (cloudId.length === 0) {
-    return degradedResponse(nowIso, "No cloud identifier was available for this site.", {
-      code: "NO_CONTEXT",
-      httpStatus: 503,
-    });
+    return emptyHydration(
+      degradedResponse(nowIso, "No cloud identifier was available for this site.", {
+        code: "NO_CONTEXT",
+        httpStatus: 503,
+      }),
+    );
   }
 
   const user = api.asUser();
@@ -115,18 +162,21 @@ export async function loadIssueContext(
     previous = null;
   }
 
+  // L7/D8: `parent` is requested so a child issue proves its Epic in one read.
   const issueResult = await readJson(() =>
     user.requestJira(
-      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,assignee,issuetype,labels,updated,issuelinks,statuscategorychangedate`,
+      route`/rest/api/3/issue/${issueKey}?fields=summary,description,status,assignee,issuetype,labels,updated,issuelinks,statuscategorychangedate,parent`,
     ),
   );
   if (issueResult.outcome !== "ok") {
     const denial = denialFor(issueResult.outcome, "issue");
-    return degradedResponse(nowIso, denial.message, {
-      code: denial.code,
-      httpStatus: denial.httpStatus,
-      lastCheckedAt,
-    });
+    return emptyHydration(
+      degradedResponse(nowIso, denial.message, {
+        code: denial.code,
+        httpStatus: denial.httpStatus,
+        lastCheckedAt,
+      }),
+    );
   }
 
   // L6 live fix: the Jira Cloud v3 endpoint is singular (`remotelink`).
@@ -138,11 +188,13 @@ export async function loadIssueContext(
 
   const siteUrl = siteUrlFromSelf((issueResult.body as { self?: unknown }).self);
   if (siteUrl === null) {
-    return degradedResponse(nowIso, "The issue response had no site URL.", {
-      code: "INTERNAL",
-      httpStatus: 503,
-      lastCheckedAt,
-    });
+    return emptyHydration(
+      degradedResponse(nowIso, "The issue response had no site URL.", {
+        code: "INTERNAL",
+        httpStatus: 503,
+        lastCheckedAt,
+      }),
+    );
   }
 
   const context: IngestContext = {
@@ -161,16 +213,19 @@ export async function loadIssueContext(
     context,
   );
   if (issueIngest === null) {
-    return degradedResponse(nowIso, "The issue response could not be read.", {
-      code: "INTERNAL",
-      httpStatus: 503,
-      lastCheckedAt,
-    });
+    return emptyHydration(
+      degradedResponse(nowIso, "The issue response could not be read.", {
+        code: "INTERNAL",
+        httpStatus: 503,
+        lastCheckedAt,
+      }),
+    );
   }
 
   // The page loop lives in core/pageReads.ts so tests drive the real
   // traversal with fixture outcomes (M-2, M-4). This binding only supplies
   // the Forge reads, as the user, and the page ingest.
+  const pageBodies = new Map<string, unknown>();
   const pageReads = await readReferencedPages({
     refs: issueIngest.pageRefs,
     pagesDropped: issueIngest.pagesDropped,
@@ -183,6 +238,9 @@ export async function loadIssueContext(
       const result = await readJson(() =>
         user.requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`),
       );
+      if (result.outcome === "ok") {
+        pageBodies.set(pageId, result.body);
+      }
       return result.body === undefined
         ? { outcome: result.outcome }
         : { outcome: result.outcome, body: result.body };
@@ -192,20 +250,80 @@ export async function loadIssueContext(
 
   const discoveryFailed = remoteResult.outcome !== "ok";
 
-  const gaps = runRules({
-    issue: issueIngest.record,
-    labels: issueIngest.labels,
-    issueType: issueIngest.issueType,
-    pageRefs: issueIngest.pageRefs,
-    pages: pageReads.rulePages,
-    linkedIssues: issueIngest.links,
-    detectedAt: nowIso,
-  });
+  // L7: a linked page that changed its requirement content is a gap for the
+  // panel too, not only for the trigger path. The tree of the current body is
+  // stored, the previous tree is read, and only a real content change is
+  // diffed. The first read stores the tree and produces no gap.
+  const sectionTrees: SectionTreePair[] = [];
+  const sectionGaps: ContextGap[] = [];
+  try {
+    for (const page of readable) {
+      const storage = storageBodyOf(pageBodies.get(page.record.sourceId));
+      if (storage === null) {
+        continue;
+      }
+      const next = sectionsFromXhtml(storage);
+      if (next.sections.length === 0) {
+        continue;
+      }
+      const stored = await repos.sections.get(page.record.id);
+      await repos.sections.save({
+        id: sectionDocumentId(page.record.id),
+        cloudId,
+        sourceId: page.record.id,
+        contentHash: page.record.contentHash,
+        sections: next.sections,
+        truncated: next.truncated,
+        builtAt: nowIso,
+      });
+      if (stored === null || stored.contentHash === page.record.contentHash) {
+        continue;
+      }
+      const before: SectionDocument = { sections: stored.sections, truncated: stored.truncated };
+      const diff = diffSectionDocuments(before, next, page.record.id);
+      sectionTrees.push({ sourceId: page.record.id, before, after: next, diff });
+      for (const change of diff.changes) {
+        const gap = requirementChangeGap(issueIngest.record, change, nowIso);
+        if (gap !== null) {
+          sectionGaps.push(gap);
+        }
+      }
+    }
+  } catch {
+    // Storage is best effort: a failed tree write never hides the panel.
+  }
+
+  // L7: a `requirementChange` gap the trigger stored is carried into this
+  // read, so the panel and Rovo report it with its block evidence instead of
+  // resolving it away. Best effort: a storage failure adds nothing.
+  let storedGaps: ContextGap[] = [];
+  try {
+    storedGaps = await repos.gaps.listByWorkItem(issueIngest.record.id);
+  } catch {
+    storedGaps = [];
+  }
+  const gaps = mergeCarriedGaps(
+    [
+      ...runRules({
+        issue: issueIngest.record,
+        labels: issueIngest.labels,
+        issueType: issueIngest.issueType,
+        pageRefs: issueIngest.pageRefs,
+        pages: pageReads.rulePages,
+        linkedIssues: issueIngest.links,
+        detectedAt: nowIso,
+      }),
+      ...sectionGaps,
+    ],
+    storedGaps,
+  );
 
   const verified = new Set<string>([issueIngest.record.id]);
   for (const page of readable) {
     verified.add(page.record.id);
   }
+  // L7: a block id is verified by the page read that produced it.
+  const verifiedAll = expandVerifiedBlocks(gaps, verified);
 
   let degradedReason: string | undefined;
   let errorCode: ReasonCode | undefined;
@@ -232,12 +350,11 @@ export async function loadIssueContext(
       await repos.edges.save(edge);
     }
 
-    const stored = await repos.gaps.listByWorkItem(issueIngest.record.id);
     for (const gap of gaps) {
       await repos.gaps.save(gap);
     }
     const nextIds = new Set(gaps.map((gap) => gap.id));
-    for (const old of stored) {
+    for (const old of storedGaps) {
       if (old.resolvedAt !== undefined || old.supersededById !== undefined) {
         continue;
       }
@@ -276,7 +393,7 @@ export async function loadIssueContext(
     pages: readable.map((page) => page.record),
     gaps,
     coverage,
-    verifiedSourceIds: verified,
+    verifiedSourceIds: verifiedAll,
     checkedAt: nowIso,
     cloudId,
     lastCheckedAt,
@@ -298,7 +415,15 @@ export async function loadIssueContext(
     // Already reported through `degradedReason` when the earlier write failed.
   }
 
-  return response;
+  return {
+    response,
+    gaps,
+    verifiedSourceIds: verifiedAll,
+    edges: graphForBlast.edges,
+    issue: issueIngest.record,
+    pages: readable.map((page) => page.record),
+    sectionTrees,
+  };
 }
 
 /** Exposed for tests and for the audit trail: the rule ids in play. */

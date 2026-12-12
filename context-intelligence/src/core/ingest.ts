@@ -40,6 +40,11 @@ export interface IssueLinkRef {
   /** Exact outward literal from the payload type (L1-D), or null when absent. Never guessed. */
   outwardLabel?: string | null;
   direction: "inward" | "outward";
+  /**
+   * L7/D8: set only when this entry comes from the Jira `parent` field.
+   * It is hierarchy, not a link type, so it is never matched by a literal.
+   */
+  hierarchy?: "parent";
   /** Present when the payload included the linked issue's status. */
   statusCategory?: StatusCategory | null;
   updatedAt?: string;
@@ -248,6 +253,32 @@ export function ingestJiraIssue(
       ),
       updatedAt: str(targetFields.updated) ?? undefined,
     });
+  }
+
+  // L7/D8: the Jira `parent` field is hierarchy, read only when present.
+  // An absent or unreadable parent adds no link and no edge.
+  const parentNode = isRecord(fields.parent) ? fields.parent : null;
+  const parentKey = parentNode === null ? null : str(parentNode.key)?.toUpperCase() ?? null;
+  if (
+    parentKey !== null &&
+    ISSUE_KEY.test(parentKey) &&
+    links.length < POLICY_V1.maxIssueLinks
+  ) {
+    const parentFields = isRecord(parentNode?.fields) ? parentNode.fields : {};
+    links.push({
+      key: parentKey,
+      type: "parent",
+      inwardLabel: null,
+      outwardLabel: null,
+      direction: "outward",
+      hierarchy: "parent",
+      statusCategory: statusCategoryOf(
+        isRecord(parentFields.status) ? parentFields.status.statusCategory : null,
+      ),
+      updatedAt: str(parentFields.updated) ?? undefined,
+    });
+  } else if (parentKey !== null && ISSUE_KEY.test(parentKey)) {
+    linkTruncated = true;
   }
 
   const pageRefs: PageLink[] = [];

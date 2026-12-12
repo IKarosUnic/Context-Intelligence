@@ -26,7 +26,7 @@ export const CLONES_LITERALS = new Set(["clones", "is cloned by", "cloned by", "
  */
 export const ACTION_ITEM_LITERALS = new Set(["action item from", "has action item"]);
 
-export type LinkEdgeType = "blocks" | "dependsOn" | "linksTo";
+export type LinkEdgeType = "blocks" | "dependsOn" | "linksTo" | "memberOf";
 
 export interface LinkClassification {
   edgeType: LinkEdgeType;
@@ -51,6 +51,11 @@ function fingerprint(direction: string, label: string): string {
  * Unknown side literal -> linksTo, with telemetry fingerprint (no raw text).
  */
 export function classifyLink(link: IssueLinkRef): LinkClassification {
+  // L7/D8: the Jira `parent` field is hierarchy, not a link type. It is the
+  // only source of `memberOf`, and it needs no literal table.
+  if (link.hierarchy === "parent") {
+    return { edgeType: "memberOf", unknownLiteral: false, unknownFingerprint: null };
+  }
   const inward = normLinkLabel(link.inwardLabel);
   const outward = normLinkLabel(link.outwardLabel);
   const isOutward = link.direction === "outward";

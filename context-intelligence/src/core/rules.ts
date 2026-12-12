@@ -349,7 +349,7 @@ export function requirementChangeGap(
     return null;
   }
   const label = change.headingPath.length === 0 ? "document body" : change.headingPath.join(" / ");
-  return makeGap({
+  const gap = makeGap({
     cloudId: issue.cloudId,
     workItemId: issue.id,
     gapType: "outdatedDocument",
@@ -362,6 +362,16 @@ export function requirementChangeGap(
       "Re-read the section against the issue before you continue.",
     detectedAt,
   });
+  if (gap === null) {
+    return null;
+  }
+  // L6: the panel and the briefs show the section path and the change kind.
+  return {
+    ...gap,
+    sectionId: change.sectionId,
+    headingPath: [...change.headingPath],
+    changeKind: change.changeKind,
+  };
 }
 
 function temporalDriftGaps(ctx: RuleContext): ContextGap[] {

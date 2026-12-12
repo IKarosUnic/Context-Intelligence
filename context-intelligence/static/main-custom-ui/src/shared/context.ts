@@ -49,6 +49,10 @@ export interface GapView {
   detectedAt: string;
   evidence: EvidenceView[];
   evidenceClass?: string;
+  /** L6: verified block evidence (`sourceId#blockHash`). */
+  blockEvidenceIds?: string[];
+  /** L6: structural section that produced a requirementChange gap. */
+  section?: { sectionId: string; headingPath: string[]; changeKind: string };
 }
 
 export interface AssessmentView {
@@ -104,9 +108,27 @@ function parseGap(value: unknown): GapView | null {
       typeof item["snapshotVersion"] === "string" ? item["snapshotVersion"] : null,
     excerpt: typeof item["excerpt"] === "string" ? item["excerpt"] : null,
   }));
-  if (evidence.length === 0) {
+  const blockEvidenceIds = Array.isArray(value["blockEvidenceIds"])
+    ? value["blockEvidenceIds"].filter(
+        (id): id is string => typeof id === "string" && id.includes("#"),
+      )
+    : [];
+  if (evidence.length === 0 && blockEvidenceIds.length === 0) {
     return null;
   }
+  const rawSection = isRecord(value["section"]) ? value["section"] : null;
+  const section =
+    rawSection !== null &&
+    typeof rawSection["sectionId"] === "string" &&
+    typeof rawSection["changeKind"] === "string"
+      ? {
+          sectionId: rawSection["sectionId"],
+          headingPath: Array.isArray(rawSection["headingPath"])
+            ? rawSection["headingPath"].filter((part): part is string => typeof part === "string")
+            : [],
+          changeKind: rawSection["changeKind"],
+        }
+      : undefined;
   const severity = value["severity"];
   return {
     id: String(value["id"] ?? ""),
@@ -120,6 +142,8 @@ function parseGap(value: unknown): GapView | null {
     ...(typeof value["evidenceClass"] === "string"
       ? { evidenceClass: value["evidenceClass"] }
       : {}),
+    ...(blockEvidenceIds.length === 0 ? {} : { blockEvidenceIds }),
+    ...(section === undefined ? {} : { section }),
   };
 }
 
@@ -295,4 +319,29 @@ export async function currentIssueKey(): Promise<string | null> {
 export async function fetchIssueContext(issueKey: string): Promise<IssueContextView> {
   const result: unknown = await invoke("getIssueContext", { issueKey });
   return parseIssueContext(result);
+}
+
+export interface RecoveryStatusView {
+  storageOk: boolean;
+  dlqPending: number;
+  dlqExhausted: number;
+  checkedAt: string;
+}
+
+/** L6: counts only. A failed call is reported as unknown storage, never as OK. */
+export async function fetchRecoveryStatus(): Promise<RecoveryStatusView> {
+  const result: unknown = await invoke("getRecoveryStatus", {});
+  if (!isRecord(result)) {
+    return { storageOk: false, dlqPending: 0, dlqExhausted: 0, checkedAt: "" };
+  }
+  const count = (key: string): number => {
+    const raw = result[key];
+    return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  };
+  return {
+    storageOk: result["storageOk"] === true,
+    dlqPending: count("dlqPending"),
+    dlqExhausted: count("dlqExhausted"),
+    checkedAt: typeof result["checkedAt"] === "string" ? result["checkedAt"] : "",
+  };
 }

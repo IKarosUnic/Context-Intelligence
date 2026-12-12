@@ -70,9 +70,25 @@ Not verified — this terminal has no Forge login; owner capture pending
 - Dead code removed: `EntityList`, `RovoActionDeps`, `blocksUnder`,
   `SWEEP_INTERVAL`, `SWEEP_BOUNDS`.
 
+## Implemented + Tested (L6 block, 12 Dec 2026)
+
+- Custom UI synced with L3–L5: section gaps show `headingPath`, the change
+  kind and verified `sourceId#blockHash` evidence in the causal tracer, the
+  gap cards and the brief cards. A section gap is visible only when its page
+  was read as the user.
+- Panel and global page show `lastCheckedAt`, storage consistency and the
+  DLQ counts through the new `getRecoveryStatus` resolver (counts only).
+- Sandbox Rovo/MCP console runs the four deterministic tools over demo data
+  and shows the exact JSON request, response and evidence ids.
+- `forge lint --non-interactive`: No issues found.
+- Graphify: 895 nodes, 2426 edges; 0 core edges to adapters/rovo/
+  intelligence/@forge; 1 orphan (`vite-env.d.ts`).
+- D4/D8 real link literals and `parent`/Epic mapping: NOT VERIFIED. The
+  local browser has no Atlassian session, so no real payload was observed.
+
 ## Tested (re-run 12 Dec 2026, this session)
 
-- `npm test`: 257 tests, 257 pass, 0 fail.
+- `npm test`: 261 tests, 261 pass, 0 fail.
 - `npm run typecheck`: exit 0.
 - `npm run build:backend`: exit 0.
 - `npm --prefix static/main-custom-ui run build`: exit 0.

@@ -183,6 +183,48 @@ test("evidence that becomes inaccessible between assessment and delivery is supp
   assert.equal(delivered.suppressedEvidenceCount, gaps.reduce((sum, item) => sum + item.evidenceIds.length, 0));
 });
 
+test("L6: a section gap cites verified block hashes and shows its section", () => {
+  const { issue, page } = setup();
+  const sectionGap: ContextGap = {
+    id: "gap:jira:PROJ-42:requirementChange:abc",
+    cloudId: "cloud-1",
+    workItemId: issue.id,
+    gapType: "outdatedDocument",
+    severity: "high",
+    evidenceIds: [issue.id, "page:12345#a1b2c3d4e5f6a7b8"],
+    evidenceClass: "confirmed",
+    ruleId: "requirementChange",
+    ruleVersion: "v1",
+    explanation: "Section changed",
+    detectedAt: CHECKED,
+    sectionId: "sec:1",
+    headingPath: ["Acceptance criteria"],
+    changeKind: "requirementChanged",
+  };
+
+  const shown = responseWith({
+    issue,
+    pages: [page],
+    gaps: [sectionGap],
+    verified: [issue.id, page.id],
+  });
+  assert.equal(shown.gaps.length, 1);
+  assert.deepEqual(shown.gaps[0]?.blockEvidenceIds, ["page:12345#a1b2c3d4e5f6a7b8"]);
+  assert.deepEqual(shown.gaps[0]?.section, {
+    sectionId: "sec:1",
+    headingPath: ["Acceptance criteria"],
+    changeKind: "requirementChanged",
+  });
+  assert.equal(shown.suppressedEvidenceCount, 0);
+
+  // Without the page read, the block hash is not verified and the gap hides.
+  const hidden = responseWith({ issue, pages: [], gaps: [sectionGap], verified: [issue.id] });
+  assert.equal(hidden.gaps.length, 0);
+  assert.equal(hidden.hiddenGapCount, 1);
+  assert.equal(hidden.suppressedEvidenceCount, 2);
+  assert.equal(JSON.stringify(hidden).includes("a1b2c3d4e5f6a7b8"), false);
+});
+
 test("a ready issue shows no gaps and a full score", () => {
   const { issue, page } = setup();
   const response = buildIssueContextResponse({

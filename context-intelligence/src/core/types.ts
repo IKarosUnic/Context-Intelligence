@@ -207,6 +207,10 @@ export interface ContextGap {
   ruleVersion: string;
   explanation: string;
   detectedAt: string;
+  /** L6: structural section that produced a requirementChange gap. */
+  sectionId?: string;
+  headingPath?: string[];
+  changeKind?: "requirementChanged" | "contextChanged" | "contextAdded" | "cosmetic";
   resolvedAt?: string;
   supersededById?: string;
 }

@@ -37,6 +37,10 @@ export interface PanelGap {
   evidence: EvidenceRef[];
   /** Certainty class of the finding (decision N1). Absent on legacy rows. */
   evidenceClass?: string;
+  /** L6: verified block evidence (`sourceId#blockHash`), no record behind it. */
+  blockEvidenceIds?: string[];
+  /** L6: structural section that produced a requirementChange gap. */
+  section?: { sectionId: string; headingPath: string[]; changeKind: string };
 }
 
 export interface IssueContextResponse {
@@ -139,19 +143,41 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     if (gap.resolvedAt !== undefined || gap.supersededById !== undefined) {
       continue;
     }
-    const fullyVerified = gap.evidenceIds.every((id) => input.verifiedSourceIds.has(id));
     // L1-B: a non-confirmed gap (e.g. closedDependency requires_human_validation)
     // is never shown as a finding, even if its ids were somehow verified. It
     // stays hidden and counted below and blocks ready via hasHiddenGaps.
     const isConfirmed =
       gap.evidenceClass === "confirmed" ||
       (gap.evidenceClass === undefined && gap.ruleId !== "closedDependency");
-    const evidence = gap.evidenceIds.map((id) => {
+    // L6: a section gap cites `sourceId#blockHash`. The block has no record of
+    // its own; it is verified when the page it belongs to was read as the user.
+    const evidence: EvidenceRef[] = [];
+    const blockEvidenceIds: string[] = [];
+    let fullyVerified = true;
+    for (const id of gap.evidenceIds) {
       const record = records.get(id);
-      return record === undefined ? null : evidenceFromRecord(record);
-    });
+      if (record !== undefined) {
+        if (!input.verifiedSourceIds.has(id)) {
+          fullyVerified = false;
+          continue;
+        }
+        evidence.push(evidenceFromRecord(record));
+        continue;
+      }
+      const hashAt = id.indexOf("#");
+      const baseId = hashAt > 0 ? id.slice(0, hashAt) : null;
+      if (baseId !== null && input.verifiedSourceIds.has(baseId)) {
+        blockEvidenceIds.push(id);
+        continue;
+      }
+      fullyVerified = false;
+    }
 
-    if (!isConfirmed || !fullyVerified || evidence.some((item) => item === null)) {
+    if (
+      !isConfirmed ||
+      !fullyVerified ||
+      (evidence.length === 0 && blockEvidenceIds.length === 0)
+    ) {
       hidden += 1;
       suppressedEvidence += gap.evidenceIds.length;
       continue;
@@ -165,8 +191,18 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
       ruleId: gap.ruleId,
       ruleVersion: gap.ruleVersion,
       detectedAt: gap.detectedAt,
-      evidence: evidence as EvidenceRef[],
+      evidence,
       ...(gap.evidenceClass === undefined ? {} : { evidenceClass: gap.evidenceClass }),
+      ...(blockEvidenceIds.length === 0 ? {} : { blockEvidenceIds }),
+      ...(gap.sectionId === undefined || gap.headingPath === undefined || gap.changeKind === undefined
+        ? {}
+        : {
+            section: {
+              sectionId: gap.sectionId,
+              headingPath: [...gap.headingPath],
+              changeKind: gap.changeKind,
+            },
+          }),
     });
   }
 

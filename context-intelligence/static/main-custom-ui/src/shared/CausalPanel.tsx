@@ -79,7 +79,10 @@ export function SandboxPanel() {
   );
 }
 
-export function BriefGroups(props: { briefs: BriefView[]; gapsById: Map<string, { explanation: string }> }) {
+export function BriefGroups(props: {
+  briefs: BriefView[];
+  gapsById: Map<string, { explanation: string; section?: { headingPath: string[]; changeKind: string }; blockEvidenceIds?: string[] }>;
+}) {
   const [open, setOpen] = useState(false);
   const grouped = useMemo(() => {
     const g: Record<string, BriefView[]> = { CRITICAL: [], IMPORTANT: [], INFORMATIVE: [], ARCHIVED: [] };
@@ -91,7 +94,26 @@ export function BriefGroups(props: { briefs: BriefView[]; gapsById: Map<string, 
   const render = (b: BriefView) => (
     <section key={b.id} style={{ border: "1px solid #DFE1E6", borderRadius: 8, padding: 12, marginBottom: 12, background: "#fff" }}>
       <strong style={{ fontSize: 13 }}>{b.relevance} · {b.rootSourceId} · {b.count} finding(s)</strong>
-      {b.items.map((it) => <p key={it.gapId} style={{ fontSize: 12, margin: "6px 0" }}>{it.ruleId} ({it.severity}) at {it.at} — evidence: {it.evidenceIds.join(", ")}</p>)}
+      {b.items.map((it) => {
+        const gap = props.gapsById.get(it.gapId);
+        const section = gap?.section;
+        const blockIds = gap?.blockEvidenceIds ?? it.evidenceIds.filter((id) => id.includes("#"));
+        return (
+          <div key={it.gapId} style={{ margin: "6px 0" }}>
+            <p style={{ fontSize: 12, margin: 0 }}>{it.ruleId} ({it.severity}) at {it.at} — evidence: {it.evidenceIds.join(", ")}</p>
+            {section && (
+              <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
+                Section {section.headingPath.length === 0 ? "document body" : section.headingPath.join(" / ")} · {section.changeKind}
+              </p>
+            )}
+            {blockIds.length > 0 && (
+              <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
+                Verified blocks: {blockIds.join(", ")}
+              </p>
+            )}
+          </div>
+        );
+      })}
     </section>
   );
   return (

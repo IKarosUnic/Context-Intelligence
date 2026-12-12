@@ -164,6 +164,63 @@ test("D2: legacy gapsFound dual-reads to needs_attention", () => {
   assert.equal(a.detection, "gaps_found");
 });
 
+test("L6: a section gap keeps its heading path and verified block ids", () => {
+  const view = parseIssueContext({
+    ...payload({
+      state: "needs_attention",
+      detection: "gaps_found",
+      score: 0.65,
+      coverageReasons: [],
+      computedAt: CHECKED,
+      ruleVersion: "v1",
+    }),
+    gaps: [
+      {
+        id: "gap:1",
+        gapType: "outdatedDocument",
+        severity: "high",
+        explanation: "Section changed",
+        ruleId: "requirementChange",
+        ruleVersion: "v1",
+        detectedAt: CHECKED,
+        evidence: [],
+        blockEvidenceIds: ["page:12345#a1b2c3d4e5f6a7b8", "not-a-block"],
+        section: {
+          sectionId: "sec:1",
+          headingPath: ["Acceptance criteria"],
+          changeKind: "requirementChanged",
+        },
+      },
+    ],
+  });
+  assert.equal(view.gaps.length, 1);
+  assert.deepEqual(view.gaps[0]?.blockEvidenceIds, ["page:12345#a1b2c3d4e5f6a7b8"]);
+  assert.deepEqual(view.gaps[0]?.section, {
+    sectionId: "sec:1",
+    headingPath: ["Acceptance criteria"],
+    changeKind: "requirementChanged",
+  });
+});
+
+test("L6: a gap with no evidence at all is dropped, never rendered empty", () => {
+  const view = parseIssueContext({
+    ...payload(null),
+    gaps: [
+      {
+        id: "gap:empty",
+        gapType: "outdatedDocument",
+        severity: "high",
+        explanation: "x",
+        ruleId: "requirementChange",
+        ruleVersion: "v1",
+        detectedAt: CHECKED,
+        evidence: [],
+      },
+    ],
+  });
+  assert.equal(view.gaps.length, 0);
+});
+
 test("M-3: unknown state strings never render as ready", () => {
   const a = parsed({
     state: "something-else",

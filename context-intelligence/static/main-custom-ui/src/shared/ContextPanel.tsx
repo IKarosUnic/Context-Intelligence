@@ -3,8 +3,10 @@ import { HumanBar, CausalTracer, BriefGroups, SandboxPanel } from "./CausalPanel
 import {
   currentIssueKey,
   fetchIssueContext,
+  fetchRecoveryStatus,
   type GapView,
   type IssueContextView,
+  type RecoveryStatusView,
 } from "./context";
 
 const SEVERITY_COLOUR: Record<GapView["severity"], string> = {
@@ -40,6 +42,7 @@ const REASON_LABEL: Record<string, string> = {
  */
 export function ContextPanel() {
   const [data, setData] = useState<IssueContextView | null>(null);
+  const [recovery, setRecovery] = useState<RecoveryStatusView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
@@ -78,6 +81,24 @@ export function ContextPanel() {
         }
       });
 
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchRecoveryStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setRecovery(status);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRecovery(null);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -155,13 +176,31 @@ export function ContextPanel() {
             {data.lastCheckedAt && data.lastCheckedAt !== data.checkedAt && (
               <p style={styles.note}>Last checked before this: {data.lastCheckedAt}.</p>
             )}
+            <p style={styles.note} aria-label="Storage and recovery status">
+              Storage: {recovery === null ? "not checked" : recovery.storageOk ? "consistent" : "unavailable"}
+              {recovery !== null && recovery.storageOk
+                ? ` · Recovery queue: ${recovery.dlqPending} pending, ${recovery.dlqExhausted} exhausted.`
+                : "."}
+            </p>
             <button type="button" style={styles.button} onClick={checkAgain}>
               Check again
             </button>
           </section>
 
-          <CausalTracer nodes={[{ id: data.issue?.key ?? "issue", label: data.issue?.key ?? "Issue", hash: data.checkedAt, updatedAt: data.checkedAt }, ...data.gaps.flatMap(g=>g.evidence.map(e=>({id:e.sourceId,label:e.title??e.sourceId,hash:((e as unknown as {contentHash?:string}).contentHash??e.sourceId),updatedAt:e.sourceUpdatedAt})))].filter((v,i,a)=>a.findIndex(x=>x.id===v.id)===i)} edges={data.gaps.flatMap(g=>g.evidence.map(e=>({from:e.sourceId,to:data.issue?.key??"issue",type:g.gapType})))} blast={data.blastRadius} suppressed={data.suppressedEvidenceCount} />
-          {data.descriptionState && data.descriptionState !== "present" && (<p style={styles.warn}>Description {data.descriptionState}: not enough evidence � result is unknown, no defect is invented.</p>)}
+          <CausalTracer
+            nodes={[
+              { id: data.issue?.key ?? "issue", label: data.issue?.key ?? "Issue", hash: data.checkedAt, updatedAt: data.checkedAt },
+              ...data.gaps.flatMap((g) => g.evidence.map((e) => ({ id: e.sourceId, label: e.title ?? e.sourceId, hash: ((e as unknown as { contentHash?: string }).contentHash ?? e.sourceId), updatedAt: e.sourceUpdatedAt }))),
+              ...data.gaps.flatMap((g) => (g.blockEvidenceIds ?? []).map((id) => ({ id, label: g.section?.headingPath.join(" / ") || id, hash: id.split("#")[1] ?? id, updatedAt: g.detectedAt }))),
+            ].filter((v, i, a) => a.findIndex((x) => x.id === v.id) === i)}
+            edges={data.gaps.flatMap((g) => [
+              ...g.evidence.map((e) => ({ from: e.sourceId, to: data.issue?.key ?? "issue", type: g.gapType })),
+              ...(g.blockEvidenceIds ?? []).map((id) => ({ from: id, to: data.issue?.key ?? "issue", type: g.section?.changeKind ?? g.gapType })),
+            ])}
+            blast={data.blastRadius}
+            suppressed={data.suppressedEvidenceCount}
+          />
+          {data.descriptionState && data.descriptionState !== "present" && (<p style={styles.warn}>Description {data.descriptionState}: not enough evidence � result is unknown, no defect is invented.</p>)}
           {Array.isArray(data.temporalDrift) && data.temporalDrift.length>0 && (<p style={styles.warn}>Temporal drift: {data.temporalDrift.length} linked page(s) changed after work started. See evidence below.</p>)}
           <BriefGroups briefs={data.briefs ?? []} gapsById={new Map(data.gaps.map(g=>[g.id,g]))} />
           {data.gaps.map((gap) => (
@@ -170,6 +209,22 @@ export function ContextPanel() {
                 {gap.severity.toUpperCase()} · {gap.gapType}
               </strong>
               <p style={styles.text}>{gap.explanation}</p>
+              {gap.section && (
+                <p style={styles.note} aria-label="Section change">
+                  Section: {gap.section.headingPath.length === 0 ? "document body" : gap.section.headingPath.join(" / ")}
+                  {" · "}{gap.section.changeKind}{" · "}{gap.section.sectionId}
+                </p>
+              )}
+              {(gap.blockEvidenceIds ?? []).length > 0 && (
+                <ul style={styles.evidenceList} aria-label="Verified block evidence">
+                  {(gap.blockEvidenceIds ?? []).map((id) => (
+                    <li key={id} style={styles.evidenceItem}>
+                      <code style={styles.blockId}>{id}</code>
+                      <div style={styles.meta}>Block hash verified asUser</div>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <ul style={styles.evidenceList}>
                 {gap.evidence.map((item) => (
                   <li key={item.sourceId} style={styles.evidenceItem}>
@@ -255,5 +310,12 @@ const styles: Record<string, React.CSSProperties> = {
     padding: "6px 8px",
     borderRadius: "4px",
     marginTop: "4px",
+  },
+  blockId: {
+    fontSize: "11px",
+    color: "#172B4D",
+    background: "#F4F5F7",
+    padding: "2px 4px",
+    borderRadius: "3px",
   },
 };

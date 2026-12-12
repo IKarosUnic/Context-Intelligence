@@ -14,6 +14,7 @@ import { normaliseProfile } from "../core/humanContext";
 import { createEntityStore } from "../adapters/store";
 import { createKvsBackend } from "../adapters/kvsBackend";
 import { createRepositories } from "../adapters/repositories";
+import { createDlq } from "../adapters/dlq";
 import kvs, { WhereConditions } from "@forge/kvs";
 import { systemClock } from "../core/hooks";
 
@@ -45,6 +46,46 @@ export function registerContext(resolver: Resolver): void {
       return await loadIssueContext({ issueKey, cloudId, accountId, nowIso });
     } catch {
       return degradedResponse(nowIso, "The context check failed.");
+    }
+  });
+}
+
+/**
+ * L6: storage and recovery-queue health for the panel. Counts only: no row
+ * content, no source id, no account id leaves this resolver.
+ */
+export interface RecoveryStatusResponse {
+  storageOk: boolean;
+  dlqPending: number;
+  dlqExhausted: number;
+  checkedAt: string;
+}
+
+export function registerRecoveryStatus(resolver: Resolver): void {
+  resolver.define("getRecoveryStatus", async (req: ContextRequest): Promise<RecoveryStatusResponse> => {
+    const checkedAt = new Date().toISOString();
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    if (cloudId.length === 0) {
+      return { storageOk: false, dlqPending: 0, dlqExhausted: 0, checkedAt };
+    }
+    try {
+      const store = createEntityStore({
+        backend: createKvsBackend({
+          client: kvs as unknown as Parameters<typeof createKvsBackend>[0]["client"],
+          beginsWith: WhereConditions.beginsWith,
+        }),
+        cloudId,
+        clock: systemClock,
+      });
+      const rows = await createDlq({ store }).list(100);
+      return {
+        storageOk: true,
+        dlqPending: rows.rows.filter((row) => row.status === "pending").length,
+        dlqExhausted: rows.rows.filter((row) => row.status === "exhausted").length,
+        checkedAt,
+      };
+    } catch {
+      return { storageOk: false, dlqPending: 0, dlqExhausted: 0, checkedAt };
     }
   });
 }

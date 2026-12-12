@@ -360,6 +360,47 @@ test("Rovo: an unknown tool name is refused", async () => {
   }
 });
 
+test("Rovo/MCP: an unverified page never reaches the brief, verified blocks do", async () => {
+  const toolkit = createRovoToolkit({ asUserCheck: async () => true, allowedCloudId: CLOUD });
+  const gap = {
+    id: "gap:1",
+    cloudId: CLOUD,
+    workItemId: "jira:X-1",
+    gapType: "outdatedDocument",
+    severity: "high",
+    evidenceIds: ["jira:X-1", "page:9"],
+    evidenceClass: "confirmed",
+    ruleId: "requirementChange",
+    ruleVersion: "v1",
+    explanation: "Section changed",
+    detectedAt: NOW,
+  };
+
+  const hidden = await toolkit.invoke(
+    "get-issue-context-brief",
+    { gaps: [gap], verifiedEvidenceIds: ["jira:X-1"] },
+    { cloudId: CLOUD, accountId: "a1" },
+  );
+  assert.equal(hidden.ok, true);
+  if (hidden.ok) {
+    const brief = hidden.invocation.result as { evidenceIds: string[] };
+    assert.deepEqual(brief.evidenceIds, []);
+    assert.equal(JSON.stringify(hidden.invocation.result).includes("page:9"), false);
+  }
+
+  const blockGap = { ...gap, evidenceIds: ["jira:X-1", "page:9#a1b2c3d4e5f6a7b8"] };
+  const shown = await toolkit.invoke(
+    "get-issue-context-brief",
+    { gaps: [blockGap], verifiedEvidenceIds: ["jira:X-1", "page:9#a1b2c3d4e5f6a7b8"] },
+    { cloudId: CLOUD, accountId: "a1" },
+  );
+  assert.equal(shown.ok, true);
+  if (shown.ok) {
+    const brief = shown.invocation.result as { evidenceIds: string[] };
+    assert.ok(brief.evidenceIds.includes("page:9#a1b2c3d4e5f6a7b8"));
+  }
+});
+
 test("tenant isolation: rows from another cloudId are invisible", async () => {
   const backend = createFakeStorage();
   const store = createEntityStore({ backend, cloudId: CLOUD, clock: fixedClock(NOW) });

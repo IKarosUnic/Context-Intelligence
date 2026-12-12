@@ -6,11 +6,11 @@ Keep local / fixture / live validation separate. Live = NOT VERIFIED.
 
 | Command | Result (12 Dec 2026, L5 block) |
 |---|---|
-| `npm test` | 257 tests, 257 pass, 0 fail |
+| `npm test` | 261 tests, 261 pass, 0 fail |
 | `npm run typecheck` | exit 0 |
 | `npm run build:backend` | exit 0 |
 | `npm --prefix static/main-custom-ui run build` | exit 0 |
-| `forge lint --non-interactive` | 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`, scope change) |
+| `forge lint --non-interactive` | No issues found (L6) |
 | `forge deploy -e development --approve MAJOR_VERSION_RULE` | Deployed version 4.0.0 |
 | `forge install --upgrade` (Jira + Confluence, one-atlas-xdza) | Both at version 4, Up-to-date |
 | manifest vs `@forge/manifest` 13.10.0 JSON schema | VALID before `app.rovo`; the old schema rejects that new field |
@@ -27,7 +27,7 @@ Keep local / fixture / live validation separate. Live = NOT VERIFIED.
 
 | Command | Result |
 |---|---|
-| `graphify . --code-only --no-cluster` | 880 nodes, 2384 edges (code-only, no LLM) |
+| `graphify . --code-only --no-cluster` | 895 nodes, 2426 edges (code-only, no LLM) |
 | core → adapters/rovo/intelligence/@forge edges | 0 |
 | orphan nodes | 1 (`static/main-custom-ui/src/vite-env.d.ts`) |
 | `graphify query "readiness assessment gap detection panel"` | subgraph incl. Assessment, DetectionResult, runRules, panel tests |

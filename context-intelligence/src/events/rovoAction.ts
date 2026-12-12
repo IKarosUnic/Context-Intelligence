@@ -26,6 +26,9 @@ import {
   operationKeyFor,
   type RemediationKind,
 } from "../rovo/remediation";
+import { contradictionsBetween } from "../core/contradictions";
+import { loadCodeIndex } from "../adapters/codeIndex";
+import { relatedCodeModules } from "../core/codeContext";
 
 /**
  * Real user-identity read. Forge throws or returns a non-ok status when the
@@ -107,6 +110,7 @@ const HYDRATED_TOOLS = new Set([
   "get-blast-radius",
   "detect-temporal-drift",
   "explain-section-diff",
+  "get-agent-handoff-package",
 ]);
 
 /**
@@ -290,7 +294,65 @@ export async function handleRovoAction(
         reason: hydrated.response.errorCode === "FORBIDDEN" ? "AS_USER_REQUIRED" : "INVALID_INPUT",
       };
     }
-    toolArgs = hydratedPayload(tool, hydrated, args) ?? args;
+    if (tool === "get-agent-handoff-package") {
+      const verifiedDocs: { sourceId: string; document: import("../core/adfDiff").SectionDocument }[] = [];
+      if (hydrated.issue !== null && hydrated.verifiedSourceIds.has(hydrated.issue.id)) {
+        verifiedDocs.push({ sourceId: hydrated.issue.id, document: hydrated.issueDocument ?? { sections: [], truncated: false } });
+      }
+      for (const tree of hydrated.sectionTrees) {
+        if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
+          verifiedDocs.push({ sourceId: tree.sourceId, document: tree.after ?? { sections: [], truncated: false } });
+        }
+      }
+      const contradictions = contradictionsBetween(verifiedDocs, { maxResults: 20 }).map((c) => ({
+        id: c.id,
+        subject: c.subject,
+        sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
+        sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
+      }));
+      let codeMatches: ReturnType<typeof relatedCodeModules> | undefined;
+      try {
+        const stored = await loadCodeIndex(cloudId);
+        if (stored !== null) {
+          const texts = [
+            hydrated.response.issue?.summary ?? "",
+            ...(hydrated.issue?.title ? [hydrated.issue.title] : []),
+            ...hydrated.gaps.map((gap) => gap.explanation),
+          ];
+          codeMatches = relatedCodeModules(stored.index, texts);
+        }
+      } catch { codeMatches = undefined; }
+      if (codeMatches === undefined) codeMatches = hydrated.codeMatches ?? [];
+      const briefPayload = hydratedPayload("get-issue-context-brief", hydrated, args) ?? {};
+      toolArgs = {
+        issueKey: hydrated.response.issue.key,
+        summary: hydrated.response.issue.summary ?? hydrated.issue?.title ?? "",
+        requirements: briefPayload.sections ?? [],
+        contradictions,
+        codeMatches,
+        profile: hydrated.profile ?? null,
+      };
+    } else if (tool === "get-issue-context-brief") {
+      const verifiedDocs: { sourceId: string; document: import("../core/adfDiff").SectionDocument }[] = [];
+      if (hydrated.issue !== null && hydrated.verifiedSourceIds.has(hydrated.issue.id)) {
+        verifiedDocs.push({ sourceId: hydrated.issue.id, document: hydrated.issueDocument ?? { sections: [], truncated: false } });
+      }
+      for (const tree of hydrated.sectionTrees) {
+        if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
+          verifiedDocs.push({ sourceId: tree.sourceId, document: tree.after ?? { sections: [], truncated: false } });
+        }
+      }
+      const contradictions = contradictionsBetween(verifiedDocs, { maxResults: 20 }).map((c) => ({
+        id: c.id,
+        subject: c.subject,
+        sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
+        sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
+      }));
+      const base = hydratedPayload(tool, hydrated, args) ?? args;
+      toolArgs = { ...base, contradictions };
+    } else {
+      toolArgs = hydratedPayload(tool, hydrated, args) ?? args;
+    }
   }
 
   const toolkit = createRovoToolkit({

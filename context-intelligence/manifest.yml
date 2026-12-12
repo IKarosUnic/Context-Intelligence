@@ -274,8 +274,28 @@ modules:
         outputType: OBJECT
         outputDomain: context
 
-  # L3: the Rovo agent and its MCP server expose the four read actions above
-  # and the three approved writes that follow them.
+    - key: get-agent-handoff-package
+      function: ci-rovo-action
+      name: Get agent handoff package
+      description: "Hydrated issue handoff for external agents (FreeBuff, Antigravity, Cursor): summary, verified requirements, verified contradictions and code matches."
+      actionVerb: GET
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue id or key, for example PROJ-42.
+          type: string
+      outputs:
+        handoff:
+          description: Hydrated handoff with evidence ids; never changes readiness.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: handoff
+        outputType: OBJECT
+        outputDomain: context
+
+  # L3: the Rovo agent and its MCP server expose the read actions, the write
+  # actions and the handoff package.
   rovo:agent:
     - key: ci-context-agent
       name: Context Intelligence
@@ -296,6 +316,7 @@ modules:
         - create-guided-subtask
         - publish-context-brief
         - link-discovered-source
+        - get-agent-handoff-package
   rovo:mcp:
     - key: ci-mcp-server
       name: Context Intelligence
@@ -307,6 +328,7 @@ modules:
         - create-guided-subtask
         - publish-context-brief
         - link-discovered-source
+        - get-agent-handoff-package
 
 resources:
   - key: main-custom-ui

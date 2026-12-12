@@ -646,6 +646,83 @@ export interface RecoveryStatusView {
   checkedAt: string;
 }
 
+export interface TeamRadarSummaryView {
+  checkedAt: string;
+  perspective?: string | null;
+  suppressedCount: number;
+  projects: Array<{
+    projectKey: string;
+    readyCount: number;
+    atRiskCount: number;
+    driftedCount: number;
+    contradictionCount: number;
+    bottleneck?: { accountId: string; downstreamCount: number } | null;
+    coordinationGaps: TeamRadarCoordinationGapView[];
+  }>;
+  persons: Array<{ accountId: string; assignedCount: number; downstreamCount: number; driftedCount: number; blockedCount: number; coordinationGapCount: number }>;
+  coordinationGaps: TeamRadarCoordinationGapView[];
+  truncatedEdges?: boolean;
+}
+
+interface TeamRadarCoordinationGapView { issueKey: string; kind: string; reason: string; evidenceIds: string[]; sourceId?: string }
+
+function parseTeamRadar(value: unknown): TeamRadarSummaryView | null {
+  if (!isRecord(value)) return null;
+  return {
+    checkedAt: String(value["checkedAt"] ?? ""),
+    ...(typeof value["perspective"] === "string" ? { perspective: value["perspective"] } : {}),
+    suppressedCount: typeof value["suppressedCount"] === "number" ? value["suppressedCount"] : 0,
+    projects: Array.isArray(value["projects"])
+      ? value["projects"].filter(isRecord).map((item) => ({
+          projectKey: String(item["projectKey"] ?? ""),
+          readyCount: typeof item["readyCount"] === "number" ? item["readyCount"] : 0,
+          atRiskCount: typeof item["atRiskCount"] === "number" ? item["atRiskCount"] : 0,
+          driftedCount: typeof item["driftedCount"] === "number" ? item["driftedCount"] : 0,
+          contradictionCount: typeof item["contradictionCount"] === "number" ? item["contradictionCount"] : 0,
+          bottleneck: isRecord(item["bottleneck"]) ? { accountId: String(item["bottleneck"]["accountId"] ?? ""), downstreamCount: typeof item["bottleneck"]["downstreamCount"] === "number" ? item["bottleneck"]["downstreamCount"] : 0 } : null,
+          coordinationGaps: Array.isArray(item["coordinationGaps"])
+            ? item["coordinationGaps"].filter(isRecord).map((gap) => ({
+                issueKey: String(gap["issueKey"] ?? ""),
+                kind: String(gap["kind"] ?? ""),
+                reason: String(gap["reason"] ?? ""),
+                evidenceIds: Array.isArray(gap["evidenceIds"])
+                  ? gap["evidenceIds"].filter((id): id is string => typeof id === "string")
+                  : [],
+                ...(typeof gap["sourceId"] === "string" ? { sourceId: gap["sourceId"] } : {}),
+              }))
+            : [],
+        }))
+      : [],
+    persons: Array.isArray(value["persons"])
+      ? value["persons"].filter(isRecord).map((p) => ({
+          accountId: String(p["accountId"] ?? ""),
+          assignedCount: typeof p["assignedCount"] === "number" ? p["assignedCount"] : 0,
+          downstreamCount: typeof p["downstreamCount"] === "number" ? p["downstreamCount"] : 0,
+          driftedCount: typeof p["driftedCount"] === "number" ? p["driftedCount"] : 0,
+          blockedCount: typeof p["blockedCount"] === "number" ? p["blockedCount"] : 0,
+          coordinationGapCount: typeof p["coordinationGapCount"] === "number" ? p["coordinationGapCount"] : 0,
+        }))
+      : [],
+    coordinationGaps: Array.isArray(value["coordinationGaps"])
+      ? value["coordinationGaps"].filter(isRecord).map((gap) => ({
+          issueKey: String(gap["issueKey"] ?? ""),
+          kind: String(gap["kind"] ?? ""),
+          reason: String(gap["reason"] ?? ""),
+          evidenceIds: Array.isArray(gap["evidenceIds"])
+            ? gap["evidenceIds"].filter((id): id is string => typeof id === "string")
+            : [],
+          ...(typeof gap["sourceId"] === "string" ? { sourceId: gap["sourceId"] } : {}),
+        }))
+      : [],
+    ...(typeof value["truncatedEdges"] === "boolean" ? { truncatedEdges: value["truncatedEdges"] } : {}),
+  };
+}
+
+export async function fetchTeamRadar(role?: string): Promise<TeamRadarSummaryView> {
+  const result: unknown = await invoke("getTeamRadar", role ? { role } : {});
+  return parseTeamRadar(result) ?? { checkedAt: "", perspective: null, suppressedCount: 0, projects: [], persons: [], coordinationGaps: [], truncatedEdges: false };
+}
+
 /** L6: counts only. A failed call is reported as unknown storage, never as OK. */
 export async function fetchRecoveryStatus(): Promise<RecoveryStatusView> {
   const result: unknown = await invoke("getRecoveryStatus", {});

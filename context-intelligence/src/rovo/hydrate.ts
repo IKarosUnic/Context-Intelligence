@@ -8,6 +8,7 @@
  */
 
 import { workEntityId } from "../core/graph";
+import { expandVerifiedBlocks } from "../core/hydration";
 import type { HydratedIssueContext } from "../core/hydration";
 import type { BriefSectionInput } from "../intelligence/adapter";
 
@@ -59,7 +60,7 @@ export function hydratedPayload(
     case "get-issue-context-brief":
       return {
         gaps: hydrated.gaps,
-        verifiedEvidenceIds: [...hydrated.verifiedSourceIds],
+        verifiedEvidenceIds: [...expandVerifiedBlocks(hydrated.gaps, hydrated.verifiedSourceIds)],
         sections: briefSectionsFrom(hydrated),
         profile: hydrated.profile ?? null,
         codeMatches: hydrated.codeMatches ?? [],

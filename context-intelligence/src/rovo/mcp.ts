@@ -28,6 +28,7 @@ export const ROVO_MCP_TOOLS = [
   "analyze-blast-radius",
   "detect-temporal-drift",
   "explain-section-diff",
+  "get-agent-handoff-package",
 ] as const;
 export type RovoMcpTool = (typeof ROVO_MCP_TOOLS)[number];
 
@@ -140,6 +141,8 @@ function asBriefSections(value: unknown): BriefSectionInput[] | undefined {
   return sections;
 }
 
+interface CodeMatchBrief { path: string; score: number; matchedTerms: string[]; symbols: string[] }
+
 function runTool(tool: RovoMcpTool, payload: unknown): unknown {
   if (!isRecord(payload)) {
     throw new Error("payload must be an object");
@@ -156,10 +159,14 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
       const codeMatches = Array.isArray(payload.codeMatches)
         ? (payload.codeMatches as BriefInput["codeMatches"])
         : undefined;
+      const contradictions = Array.isArray(payload.contradictions)
+        ? (payload.contradictions as BriefInput["contradictions"])
+        : undefined;
       return getIssueContextBrief({
         ...input,
         ...(sections === undefined ? {} : { sections }),
         ...(codeMatches === undefined ? {} : { codeMatches }),
+        ...(contradictions === undefined ? {} : { contradictions }),
       });
     }
     case "analyze-blast-radius": {
@@ -211,6 +218,46 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
       // The gap is built from the very block hashes the diff reported, so it
       // cannot cite a block that is not in this diff.
       return explainSectionDiff(request);
+    }
+    case "get-agent-handoff-package": {
+      if (typeof payload.issueKey !== "string") {
+        throw new Error("issueKey is required");
+      }
+      const issueKey = payload.issueKey;
+      const summary = typeof payload.summary === "string" ? payload.summary : "";
+      const requirements = Array.isArray(payload.requirements) ? payload.requirements : [];
+      const contradictions = Array.isArray(payload.contradictions) ? payload.contradictions : [];
+      const codeMatches = Array.isArray(payload.codeMatches) ? payload.codeMatches : undefined;
+      const profile = payload.profile;
+      return {
+        issueKey,
+        summary,
+        requirements: requirements.map((r: BriefSectionInput) => {
+          const e = Array.isArray(r.evidence) ? r.evidence : [];
+          const first = e[0] as { sourceId: string } | undefined;
+          return {
+            sectionId: r.sectionId,
+            headingPath: r.headingPath,
+            changeKind: r.changeKind,
+            evidenceIds: e.map((item: { sourceId: string; blockHash: string }) => `${item.sourceId}#${item.blockHash}`),
+            sourceId: first?.sourceId ?? "",
+          };
+        }),
+        contradictions: contradictions.map((c: { id: string; subject: string; sourceA?: {sourceId:string; blockHash:string}; sourceB?: {sourceId:string; blockHash:string} }) => {
+          const sourceA = c.sourceA ?? { sourceId: "", blockHash: "" };
+          const sourceB = c.sourceB ?? { sourceId: "", blockHash: "" };
+          return {
+            id: c.id,
+            subject: c.subject,
+            sourceA: `${sourceA.sourceId}#${sourceA.blockHash}`,
+            sourceB: `${sourceB.sourceId}#${sourceB.blockHash}`,
+          };
+        }),
+        codeMatches: codeMatches ? (codeMatches as CodeMatchBrief[]).map((m) => ({
+          path: m.path, score: m.score, matchedTerms: m.matchedTerms, symbols: m.symbols,
+        })) : undefined,
+        profile: profile ? (() => { const p = profile as unknown as { activeRole?: unknown; familiarity?: unknown }; return { activeRole: typeof p.activeRole === "string" ? p.activeRole : "", familiarity: typeof p.familiarity === "string" ? p.familiarity : "" }; })() : undefined,
+      };
     }
     default:
       throw new Error(`unknown tool ${tool}`);
@@ -265,6 +312,7 @@ export const ROVO_TOOL_DESCRIPTIONS: Record<RovoMcpTool, string> = {
   "analyze-blast-radius": "Read-only multi-hop impact of a changed page or issue.",
   "detect-temporal-drift": "Read-only check for work started before a linked page changed.",
   "explain-section-diff": "Read-only structural diff of two versions of one page, by section.",
+  "get-agent-handoff-package": "Hydrated issue handoff: summary, requirements, contradictions and code matches for external agents.",
 };
 
 export { extractRequirementsTool };

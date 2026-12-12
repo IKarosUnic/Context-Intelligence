@@ -11,6 +11,15 @@ import { loadDiscovery, type DiscoveryResponse } from "../adapters/discoveryCont
 import { applyRemediation, previewRemediation, type RemediationResult } from "../adapters/remediation";
 import { saveCodeIndex, type SaveCodeIndexResult } from "../adapters/codeIndex";
 import type { RemediationInput } from "../rovo/remediation";
+import { applyTeamRadar, type TeamRoleView, type TeamRadarSummary, type TeamRadarTask, type TeamGivenContext } from "../core/teamRadar";
+import { createEntityStore } from "../adapters/store";
+import { createKvsBackend } from "../adapters/kvsBackend";
+import { createRepositories } from "../adapters/repositories";
+import { systemClock } from "../core/hooks";
+import kvs, { WhereConditions } from "@forge/kvs";
+import api, { route } from "@forge/api";
+import type { SourceRecord } from "../core/types";
+import { isRecord } from "../shared/typeGuards";
 
 interface ActionRequest {
   payload?: Record<string, unknown>;
@@ -105,5 +114,68 @@ export function registerActions(resolver: Resolver): void {
       accountId,
       nowIso: new Date().toISOString(),
     });
+  });
+
+  resolver.define("getTeamRadar", async (req: ActionRequest): Promise<TeamRadarSummary> => {
+    const nowIso = new Date().toISOString();
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    if (cloudId.length === 0) return { checkedAt: nowIso, perspective: null, suppressedCount: 0, projects: [], persons: [], coordinationGaps: [], truncatedEdges: false };
+    try {
+      const store = createEntityStore({ backend: createKvsBackend({ client: kvs as unknown as Parameters<typeof createKvsBackend>[0]["client"], beginsWith: WhereConditions.beginsWith }), cloudId, clock: systemClock });
+      const rows = await store.list<Record<string, unknown>>("ci-source", "jira:", 200);
+      const allIssues = rows.map((r) => r.value as unknown as SourceRecord).filter((r) => r.kind === "jiraIssue");
+      const verifiedKeys = new Set<string>();
+      const tasks: TeamRadarTask[] = [];
+      let suppressedCount = 0;
+      for (const issue of allIssues) {
+        try {
+          const response = await api.asUser().requestJira(
+            route`/rest/api/3/issue/${issue.sourceId}?fields=summary,status,assignee,parent,updated,statuscategorychangedate`,
+          );
+          if (!response.ok) { suppressedCount++; continue; }
+          verifiedKeys.add(issue.sourceId);
+          const body: Record<string, unknown> = isRecord(await response.json()) ? (await response.json() as Record<string, unknown>) : {};
+          const fields: Record<string, unknown> = isRecord(body.fields) ? body.fields : {};
+          const parentRaw: unknown = fields.parent;
+          const parentKey = isRecord(parentRaw) && typeof parentRaw.key === "string" ? parentRaw.key : null;
+          const assigneeRaw: unknown = fields.assignee;
+          const statusRaw: unknown = fields.status;
+          tasks.push({
+            issueKey: issue.sourceId,
+            projectKey: issue.sourceId.split("-")[0] ?? "PROJ",
+            parentKey,
+            assigneeAccountId: isRecord(assigneeRaw) && typeof assigneeRaw.accountId === "string" ? assigneeRaw.accountId : issue.assigneeAccountId,
+            statusName: isRecord(statusRaw) && typeof statusRaw.name === "string" ? statusRaw.name : (issue.statusName ?? null),
+            statusCategory: issue.statusCategory ?? null,
+            startedAt: issue.startedAt ?? null,
+            updatedAt: typeof fields.updated === "string" ? fields.updated : issue.sourceUpdatedAt,
+            title: typeof fields.summary === "string" ? fields.summary : issue.title,
+          });
+        } catch { suppressedCount++; }
+      }
+      const rep = createRepositories(store);
+      const edgesData = await rep.edges.listAll(500);
+      const activeDriftGaps: { issueKey: string }[] = [];
+      const activeRequirementGaps: { issueKey: string; sourceId: string; evidenceIds: readonly string[] }[] = [];
+      for (const issue of allIssues) {
+        if (!verifiedKeys.has(issue.sourceId)) continue;
+        try {
+          const gaps = await rep.gaps.listByWorkItem(issue.id);
+          for (const gap of gaps) {
+            if (gap.ruleId === "temporalDrift") activeDriftGaps.push({ issueKey: issue.sourceId });
+            if (gap.ruleId === "requirementChange" && gap.evidenceIds.length > 0) {
+              activeRequirementGaps.push({ issueKey: issue.sourceId, sourceId: gap.evidenceIds[0] ?? "", evidenceIds: gap.evidenceIds });
+            }
+          }
+        } catch { /* keep suppressed already counted */ }
+      }
+      const contradictions: TeamGivenContext["contradictions"] = [];
+      const ctx: TeamGivenContext = { checkedAt: nowIso, tasks, edges: edgesData.edges, activeDriftGaps, activeRequirementGaps, contradictions, suppressedCount, truncatedEdges: edgesData.truncated };
+      const rawRole = req.payload?.["role"];
+      const viewRole: TeamRoleView | null = rawRole === "tech-lead" || rawRole === "pm" || rawRole === "qa" || rawRole === "developer" ? rawRole : null;
+      return applyTeamRadar(ctx, viewRole);
+    } catch {
+      return { checkedAt: nowIso, perspective: null, suppressedCount: 0, projects: [], persons: [], coordinationGaps: [], truncatedEdges: false };
+    }
   });
 }

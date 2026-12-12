@@ -12,6 +12,8 @@ import { profileTier, type HumanProfile, type ProfileView } from "../core/humanC
 import type { CodeMatch } from "../core/codeContext";
 import type { ContextGap } from "../core/types";
 import type { BlastRadius } from "../core/propagation";
+import { isRecord } from "../shared/typeGuards";
+
 import { coalesceGaps } from "../core/relevance";
 import { coordinationRecommendations, type CoordinationSignal } from "../core/humanContext";
 import {
@@ -41,12 +43,26 @@ export interface BriefInput {
   sections?: BriefSectionInput[];
   /** P1: indexed modules that match this requirement. */
   codeMatches?: CodeMatch[];
+  /** P2: verified contradictions to surface in the brief. */
+  contradictions?: readonly {
+    id: string;
+    subject: string;
+    sourceA: { sourceId: string; blockHash: string };
+    sourceB: { sourceId: string; blockHash: string };
+  }[];
 }
 export interface SynthesizedBrief {
   title: string; summary: string; bullets: Array<{ text: string; evidenceIds: string[] }>;
   evidenceIds: string[]; readinessUnchanged: true; profileApplied: boolean;
   /** P1: the practical view for this profile, or null without a profile. */
   profileView?: ProfileView | null;
+  /** P2: verified contradictions surfaced in this brief. */
+  contradictions?: readonly {
+    id: string;
+    subject: string;
+    sourceA: { sourceId: string; blockHash: string };
+    sourceB: { sourceId: string; blockHash: string };
+  }[];
 }
 
 export interface Obligation {
@@ -156,6 +172,10 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
       verifiedEvidenceIds: input.verifiedEvidenceIds,
       ...(input.codeMatches === undefined ? {} : { codeMatches: input.codeMatches }),
     });
+    const contradictionsOut = (input.contradictions ?? []).filter((c) =>
+      input.verifiedEvidenceIds.has(`${c.sourceA.sourceId}#${c.sourceA.blockHash}`) &&
+      input.verifiedEvidenceIds.has(`${c.sourceB.sourceId}#${c.sourceB.blockHash}`),
+    );
     return {
       title: `Context for ${role} (${focus})`,
       summary: `${intro} Readiness was not changed by this brief.`,
@@ -163,7 +183,9 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
       evidenceIds: [...new Set(bullets.flatMap((b) => b.evidenceIds))],
       readinessUnchanged: true,
       profileApplied: profile !== null,
+      
       profileView,
+      ...(contradictionsOut.length ? { contradictions: contradictionsOut } : {}),
     };
   },
 };

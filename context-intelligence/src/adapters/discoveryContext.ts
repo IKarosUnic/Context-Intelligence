@@ -9,7 +9,7 @@
 
 import api, { route } from "@forge/api";
 import kvs, { WhereConditions } from "@forge/kvs";
-import { createEntityStore } from "./store";
+import { createEntityStore, type EntityStore } from "./store";
 import { createKvsBackend } from "./kvsBackend";
 import { sectionsFromXhtml, type SectionDocument } from "../core/adfDiff";
 import {
@@ -20,6 +20,7 @@ import {
 import { contradictionsBetween, type NormativeContradiction } from "../core/contradictions";
 import { loadIssueContextDetailed, type LoadIssueContextInput } from "./forgeContext";
 import type { SourceRecord } from "../core/types";
+import type { HydratedIssueContext } from "../core/hydration";
 import { systemClock } from "../core/hooks";
 
 export interface DiscoveryMatchView extends DiscoveryMatch {
@@ -41,6 +42,36 @@ interface HttpResult {
   ok: boolean;
   status: number;
   json: () => Promise<unknown>;
+}
+
+/** One page read, reduced to what discovery needs. */
+export interface PageReadResult {
+  status: number;
+  body?: unknown;
+}
+
+/**
+ * Injectable for tests. Production passes nothing: the real read is the panel
+ * read, the real store is the tenant store, and the real page read is asUser.
+ */
+export interface DiscoveryDeps {
+  hydrate?: (input: LoadIssueContextInput) => Promise<HydratedIssueContext>;
+  store?: EntityStore;
+  readPage?: (pageId: string) => Promise<PageReadResult>;
+}
+
+async function readPageAsUser(pageId: string): Promise<PageReadResult> {
+  try {
+    const response: HttpResult = await api
+      .asUser()
+      .requestConfluence(route`/wiki/api/v2/pages/${pageId}?body-format=storage`);
+    if (!response.ok) {
+      return { status: response.status };
+    }
+    return { status: response.status, body: await response.json() };
+  } catch {
+    return { status: 0 };
+  }
 }
 
 function storageBodyOf(body: unknown): string | null {
@@ -77,7 +108,10 @@ function recordText(document: SectionDocument): string {
 /**
  * Offsets are capped and every failure is a skip, never a suggestion.
  */
-export async function loadDiscovery(input: LoadIssueContextInput): Promise<DiscoveryResponse> {
+export async function loadDiscovery(
+  input: LoadIssueContextInput,
+  deps: DiscoveryDeps = {},
+): Promise<DiscoveryResponse> {
   const empty: DiscoveryResponse = {
     issueKey: input.issueKey,
     checkedAt: input.nowIso,
@@ -90,7 +124,7 @@ export async function loadDiscovery(input: LoadIssueContextInput): Promise<Disco
     return { ...empty, degradedReason: "No cloud identifier was available for this site.", errorCode: "NO_CONTEXT" };
   }
 
-  const hydrated = await loadIssueContextDetailed(input);
+  const hydrated = await (deps.hydrate ?? loadIssueContextDetailed)(input);
   if (hydrated.response.issue === null || hydrated.issue === null) {
     return {
       ...empty,
@@ -100,14 +134,16 @@ export async function loadDiscovery(input: LoadIssueContextInput): Promise<Disco
   }
 
   const linked = new Set(hydrated.pages.map((page) => page.id));
-  const store = createEntityStore({
-    backend: createKvsBackend({
-      client: kvs as unknown as Parameters<typeof createKvsBackend>[0]["client"],
-      beginsWith: WhereConditions.beginsWith,
-    }),
-    cloudId: input.cloudId,
-    clock: systemClock,
-  });
+  const store =
+    deps.store ??
+    createEntityStore({
+      backend: createKvsBackend({
+        client: kvs as unknown as Parameters<typeof createKvsBackend>[0]["client"],
+        beginsWith: WhereConditions.beginsWith,
+      }),
+      cloudId: input.cloudId,
+      clock: systemClock,
+    });
 
   let stored: SourceRecord[] = [];
   try {
@@ -123,7 +159,7 @@ export async function loadDiscovery(input: LoadIssueContextInput): Promise<Disco
   const candidates = stored
     .filter((row) => row.kind === "confluencePage" && !linked.has(row.id))
     .slice(0, 8);
-  const user = api.asUser();
+  const readPage = deps.readPage ?? readPageAsUser;
   const readable: Array<{ record: SourceRecord; document: SectionDocument }> = [];
   let skipped = 0;
   for (const record of candidates) {
@@ -132,21 +168,12 @@ export async function loadDiscovery(input: LoadIssueContextInput): Promise<Disco
       skipped += 1;
       continue;
     }
-    let body: unknown;
-    try {
-      const response: HttpResult = await user.requestConfluence(
-        route`/wiki/api/v2/pages/${pageId}?body-format=storage`,
-      );
-      if (!response.ok) {
-        skipped += 1;
-        continue;
-      }
-      body = await response.json();
-    } catch {
+    const read = await readPage(pageId);
+    if (read.status < 200 || read.status >= 300 || read.body === undefined) {
       skipped += 1;
       continue;
     }
-    const storage = storageBodyOf(body);
+    const storage = storageBodyOf(read.body);
     if (storage === null) {
       skipped += 1;
       continue;

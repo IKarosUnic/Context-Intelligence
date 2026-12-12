@@ -22,6 +22,14 @@ import {
 } from "../src/core/contradictions.ts";
 import { operationKeyFor, planRemediation } from "../src/rovo/remediation.ts";
 import { handleRovoAction } from "../src/events/rovoAction.ts";
+import { createEntityStore } from "../src/adapters/store.ts";
+import { createRepositories } from "../src/adapters/repositories.ts";
+import { loadDiscovery } from "../src/adapters/discoveryContext.ts";
+import { fixedClock } from "../src/core/hooks.ts";
+import { ingestConfluencePage } from "../src/core/ingest.ts";
+import type { HydratedIssueContext } from "../src/core/hydration.ts";
+import type { SourceRecord } from "../src/core/types.ts";
+import { createFakeStorage } from "./support/fakeStorage.ts";
 
 const CLOUD = "f447173c-f4b0-4e64-91ab-000a44fafb18";
 
@@ -234,5 +242,147 @@ describe("write safety at the Rovo boundary", () => {
       assert.fail("expected a refusal");
     }
     assert.equal(outcome.reason, "NOT_APPROVED");
+  });
+});
+
+/**
+ * The discovery prefix must match the key the source repository writes.
+ * A mismatch would return zero candidates with no error, so this test saves a
+ * page through the repository and then reads it back through the discovery
+ * query prefix.
+ */
+describe("stored page discovery", () => {
+  const NOW = "2026-12-12T12:00:00.000Z";
+  const STORAGE =
+    "<h1>Gateway integration</h1><p>The payment gateway returns HTTP 429 for a rate limit. The access token TTL is 60 minutes and OAuth2 is used.</p>";
+
+  it("writes `page:` keys and scores a stored page", async () => {
+    const backend = createFakeStorage();
+    const store = createEntityStore({ backend, cloudId: CLOUD, clock: fixedClock(NOW) });
+    const repos = createRepositories(store);
+
+    const ingested = ingestConfluencePage(
+      {
+        id: "900",
+        title: "Gateway integration notes",
+        spaceId: "1",
+        version: { number: 3, createdAt: NOW },
+        body: { storage: { representation: "storage", value: STORAGE } },
+        _links: { webui: "/wiki/spaces/C/pages/900" },
+      },
+      {
+        cloudId: CLOUD,
+        siteUrl: "https://one-atlas-xdza.atlassian.net",
+        fetchedAt: NOW,
+        actor: "user",
+        accountId: "acc-1",
+      },
+    );
+    assert.ok(ingested !== null);
+    await repos.sources.save(ingested.record);
+
+    // The repository key starts with the prefix discovery lists.
+    assert.equal(ingested.record.id, "page:900");
+    const stored = await store.list<Record<string, unknown>>("ci-source", "page:", 10);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0]!["id"], "page:900");
+
+    // The issue record, not the page: discovery excludes the issue own id.
+    const issueRecord = {
+      id: "jira:CI-1",
+      cloudId: CLOUD,
+      kind: "jiraIssue",
+      sourceId: "CI-1",
+      url: "https://one-atlas-xdza.atlassian.net/browse/CI-1",
+      title: "Payment API rate limiting",
+    } as unknown as SourceRecord;
+
+    const hydrated = {
+      response: {
+        issue: {
+          key: "CI-1",
+          summary: "Payment API rate limiting",
+          url: "https://one-atlas-xdza.atlassian.net/browse/CI-1",
+          updatedAt: NOW,
+        },
+        degradedReason: undefined,
+      },
+      issues: undefined,
+      gaps: [],
+      verifiedSourceIds: new Set<string>(),
+      edges: [],
+      issue: issueRecord,
+      pages: [],
+      sectionTrees: [],
+      issueDocument: sectionsFromXhtml(
+        "<p>The payment gateway must return HTTP 429 when the rate limit is exceeded. The access token TTL must be 60 minutes and OAuth2 is required.</p>",
+      ),
+    } as unknown as HydratedIssueContext;
+
+    const result = await loadDiscovery(
+      { issueKey: "CI-1", cloudId: CLOUD, accountId: "acc-1", nowIso: NOW },
+      {
+        hydrate: async () => hydrated,
+        store,
+        readPage: async () => ({
+          status: 200,
+          body: { id: "900", body: { storage: { representation: "storage", value: STORAGE } } },
+        }),
+      },
+    );
+
+    assert.equal(result.candidatesChecked, 1);
+    assert.equal(result.candidatesSkipped, 0);
+    assert.equal(result.discovery.length, 1);
+    assert.equal(result.discovery[0]!.sourceId, "page:900");
+    assert.ok(result.discovery[0]!.score >= 0.35);
+    assert.ok(result.discovery[0]!.evidence[0]!.blockHash.length > 0);
+  });
+
+  it("drops a page the user cannot read and suggests nothing", async () => {
+    const backend = createFakeStorage();
+    const store = createEntityStore({ backend, cloudId: CLOUD, clock: fixedClock(NOW) });
+    const repos = createRepositories(store);
+    const ingested = ingestConfluencePage(
+      {
+        id: "901",
+        title: "Gateway integration notes",
+        spaceId: "1",
+        version: { number: 1, createdAt: NOW },
+        body: { storage: { representation: "storage", value: STORAGE } },
+      },
+      { cloudId: CLOUD, siteUrl: "https://one-atlas-xdza.atlassian.net", fetchedAt: NOW, actor: "user" },
+    );
+    assert.ok(ingested !== null);
+    await repos.sources.save(ingested.record);
+
+    const hydrated = {
+      response: {
+        issue: { key: "CI-1", summary: "Payment API rate limiting", url: "", updatedAt: NOW },
+      },
+      gaps: [],
+      verifiedSourceIds: new Set<string>(),
+      edges: [],
+      issue: {
+        id: "jira:CI-1",
+        cloudId: CLOUD,
+        kind: "jiraIssue",
+        sourceId: "CI-1",
+        url: "",
+        title: "Payment API rate limiting",
+      } as unknown as SourceRecord,
+      pages: [],
+      sectionTrees: [],
+      issueDocument: sectionsFromXhtml("<p>Payment gateway HTTP 429 OAuth2 token TTL.</p>"),
+    } as unknown as HydratedIssueContext;
+
+    const result = await loadDiscovery(
+      { issueKey: "CI-1", cloudId: CLOUD, accountId: "acc-1", nowIso: NOW },
+      { hydrate: async () => hydrated, store, readPage: async () => ({ status: 403 }) },
+    );
+
+    assert.equal(result.candidatesChecked, 0);
+    assert.equal(result.candidatesSkipped, 1);
+    assert.deepEqual(result.discovery, []);
   });
 });

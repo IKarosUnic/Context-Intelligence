@@ -10,8 +10,11 @@ Keep local / fixture / live validation separate. Live = NOT VERIFIED.
 | `npm run typecheck` | exit 0 |
 | `npm run build:backend` | exit 0 |
 | `npm --prefix static/main-custom-ui run build` | exit 0 |
-| `forge lint --non-interactive` | NOT VERIFIED: "Not logged in" (no Forge login here) |
-| manifest vs `@forge/manifest` 13.10.0 JSON schema | VALID (all modules, actions, scopes) |
+| `forge lint --non-interactive` | 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`, scope change) |
+| `forge deploy -e development --approve MAJOR_VERSION_RULE` | Deployed version 4.0.0 |
+| `forge install --upgrade` (Jira + Confluence, one-atlas-xdza) | Both at version 4, Up-to-date |
+| manifest vs `@forge/manifest` 13.10.0 JSON schema | VALID before `app.rovo`; the old schema rejects that new field |
+| Live panel / Rovo / D4-D8 | NOT VERIFIED: no Atlassian session in the local browser |
 
 ## L3 benchmark (local, `test/adversarial.test.ts`)
 

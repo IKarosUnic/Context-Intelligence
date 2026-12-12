@@ -76,8 +76,17 @@ Not verified — this terminal has no Forge login; owner capture pending
 - `npm run typecheck`: exit 0.
 - `npm run build:backend`: exit 0.
 - `npm --prefix static/main-custom-ui run build`: exit 0.
-- `forge lint --non-interactive`: NOT VERIFIED — "Not logged in" in this
-  terminal, same blocker as Phase 0. Local schema validation used instead.
+- `forge lint --non-interactive`: 0 errors, 0 warnings. One approval:
+  `MAJOR_VERSION_RULE` (scope change), acknowledged on deploy.
+- `forge deploy -e development --approve MAJOR_VERSION_RULE`: deployed
+  version 4.0.0 (12 Dec 2026).
+- `forge install --upgrade` for Jira and Confluence on
+  `one-atlas-xdza.atlassian.net`: both at version 4, Up-to-date.
+- Local `@forge/manifest` 13.10.0 schema rejects `app.rovo`: that schema
+  predates the field. `forge lint` (current CLI) accepts it.
+- Live browser checks: NOT VERIFIED. The local browser has no Atlassian
+  session (`id.atlassian.com/login`). Rovo/MCP activation, the issue panel
+  and the real D4/D8 link literals need an owner login.
 
 ## Not verified (real Atlassian)
 

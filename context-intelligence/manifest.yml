@@ -17,6 +17,14 @@ app:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
+  # Discovery metadata for the rovo:mcp module (required from 5 Jan 2027).
+  rovo:
+    tag: ctxintel
+    description: Read-only context gaps, impact and section changes for Jira and Confluence.
+    keywords:
+      - context-gaps
+      - blast-radius
+      - spec-drift
 
 modules:
   jira:issuePanel:
@@ -71,7 +79,7 @@ modules:
   # L3: one bounded sweep per hour. It retries due dead letters (bounded by
   # POLICY_V1.dlqBatchSize and deadLetterMaxAttempts) and enforces retention.
   scheduledTrigger:
-    - key: ci-sweep
+    - key: ci-sweep-trigger
       function: ci-sweep
       interval: hour
 
@@ -195,14 +203,17 @@ resources:
 #   page events require.
 # - read:page:confluence: page body for hashing and excerpts. Documented as the
 #   v2 page scope; NOT yet confirmed by forge lint or a live call.
+# - read:jira-user: the Rovo/MCP handler reads /rest/api/3/myself as the user
+#   before it runs any tool, so a revoked permission stops the call.
 # - storage:app: source records, graph, gaps, signals, impacts and audit rows.
 # No search scope: the app never searches or lists pages.
-# No write scope: every product call is a GET. The four scopes below are the
-# approved set (TASK_2_APPROVED_SPEC.md Section 1). Do not add a scope without
-# explicit approval.
+# No write scope: every product call is a GET. The five scopes below are the
+# approved read-only set (TASK_2_APPROVED_SPEC.md Section 1, plus the asUser
+# identity read required by forge lint). Do not add a scope without approval.
 permissions:
   scopes:
     - read:jira-work
+    - read:jira-user
     - read:confluence-content.summary
     - read:page:confluence
     - storage:app

@@ -278,6 +278,9 @@ export async function loadIssueContextDetailed(
   // erase the only baseline, so the previous tree is kept here.
   const sectionTrees: SectionTreePair[] = [];
   const sectionGaps: ContextGap[] = [];
+  // Current tree of every readable linked page, diff or not. Discovery and
+  // contradictions need the document itself, not only a changed version.
+  const linkedDocuments: Array<{ sourceId: string; document: SectionDocument }> = [];
   try {
     for (const page of readable) {
       const storage = storageBodyOf(pageBodies.get(page.record.sourceId));
@@ -288,6 +291,7 @@ export async function loadIssueContextDetailed(
       if (next.sections.length === 0) {
         continue;
       }
+      linkedDocuments.push({ sourceId: page.record.id, document: next });
       const stored = await repos.sections.get(page.record.id);
       if (stored !== null && stored.contentHash !== page.record.contentHash) {
         const before: SectionDocument = { sections: stored.sections, truncated: stored.truncated };
@@ -511,6 +515,7 @@ export async function loadIssueContextDetailed(
     issue: issueIngest.record,
     pages: readable.map((page) => page.record),
     sectionTrees,
+    linkedDocuments,
     issueDocument,
     profile,
     codeMatches,

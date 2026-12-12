@@ -151,7 +151,12 @@ export function parseTriggerEvent(raw: unknown, expectedCloudId: string): ParseR
     };
   }
 
-  const page = isRecord(raw.page) ? raw.page : null;
+  // The documented payload for page events carries the page under `content`
+  // (https://developer.atlassian.com/platform/forge/events-reference/confluence):
+  // `{ eventType, content: { id, type: "page", ... } }`. The older `page`
+  // shape is kept as a fallback so a legacy payload still parses.
+  const page =
+    (isRecord(raw.content) ? raw.content : null) ?? (isRecord(raw.page) ? raw.page : null);
   const rawId = page === null ? null : page.id;
   const id =
     typeof rawId === "number" && Number.isInteger(rawId) && rawId > 0

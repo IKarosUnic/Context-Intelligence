@@ -106,6 +106,27 @@ describe("deterministic discovery", () => {
       assert.ok(entitiesOf("OAuth2 with HTTP 429 and CI-1").includes(entity), entity);
     }
   });
+
+  it("matches plural prose against a singular query (live CI-4 demo)", () => {
+    // CI-4 "OAuth session timeout and token refresh" vs the ADR page
+    // "OAuth sessions must persist ...": without stemming, "sessions"
+    // never matched "session" and the page scored below the threshold.
+    const adr = page(
+      "page:4653057",
+      "CI Demo - OAuth Session Standard (ADR)",
+      "<h2>Session Standard</h2><p>OAuth sessions must persist for 24 hours without re-authentication...</p><h2>Notes</h2><p>This standard applies to all OAuth clients.</p>",
+    );
+    const query = {
+      issueKey: "jira:CI-4",
+      title: "Implement OAuth session timeout and token refresh",
+      text: "Implement OAuth session timeout and token refresh\nSpecification: Authentication Policy",
+    };
+    const matches = discover(query, [adr]);
+    assert.equal(matches.length, 1);
+    assert.equal(matches[0]!.sourceId, "page:4653057");
+    assert.ok(matches[0]!.matchedTerms.includes("session"));
+    assert.ok(matches[0]!.score >= 0.3);
+  });
 });
 
 describe("normative contradictions", () => {
@@ -309,6 +330,20 @@ describe("stored page discovery", () => {
     );
     assert.ok(ingested !== null);
     await repos.sources.save(ingested.record);
+    // Also seed the section tree the way the trigger does. Discovery must see
+    // a page that exists only as a `ci-section` tree (source `page:900`). The
+    // section tree is stored under the source id; listing with the wrong
+    // prefix (`sections:page:`) returns zero rows and hides the page.
+    const seeded = sectionsFromXhtml(STORAGE);
+    await repos.sections.save({
+      id: `sections:${ingested.record.id}`,
+      cloudId: CLOUD,
+      sourceId: ingested.record.id,
+      contentHash: ingested.record.contentHash,
+      sections: seeded.sections,
+      truncated: seeded.truncated,
+      builtAt: NOW,
+    });
 
     // The repository key starts with the prefix discovery lists.
     assert.equal(ingested.record.id, "page:900");
@@ -366,6 +401,144 @@ describe("stored page discovery", () => {
     assert.equal(result.discovery[0]!.sourceId, "page:900");
     assert.ok(result.discovery[0]!.score >= 0.35);
     assert.ok(result.discovery[0]!.evidence[0]!.blockHash.length > 0);
+  });
+
+  it("contradicts a discovered page against a linked page whose tree did not change in this read", async () => {
+    // Live path: the panel read after the change already stored A's tree, so
+    // `sectionTrees` is empty. The contradiction must still be found from
+    // the current linked document. This mirrors the CI-4 demo exactly.
+    const backend = createFakeStorage();
+    const store = createEntityStore({ backend, cloudId: CLOUD, clock: fixedClock(NOW) });
+    const repos = createRepositories(store);
+    const linkedStorage =
+      "<h2>Authentication Policy</h2><p>Access tokens must expire after 5 minutes with strict rotation.</p>";
+    const candidateStorage =
+      "<h2>Authentication Policy</h2><p>OAuth sessions must persist for 24 hours without re-authentication.</p>";
+
+    const linkedIngested = ingestConfluencePage(
+      {
+        id: "4423682",
+        title: "Authentication Policy",
+        spaceId: "1",
+        version: { number: 8, createdAt: NOW },
+        body: { storage: { representation: "storage", value: linkedStorage } },
+      },
+      { cloudId: CLOUD, siteUrl: "https://one-atlas-xdza.atlassian.net", fetchedAt: NOW, actor: "user", accountId: "acc-1" },
+    );
+    assert.ok(linkedIngested !== null);
+    await repos.sources.save(linkedIngested.record);
+
+    const candidateIngested = ingestConfluencePage(
+      {
+        id: "4653057",
+        title: "OAuth Session Standard",
+        spaceId: "1",
+        version: { number: 2, createdAt: NOW },
+        body: { storage: { representation: "storage", value: candidateStorage } },
+      },
+      { cloudId: CLOUD, siteUrl: "https://one-atlas-xdza.atlassian.net", fetchedAt: NOW, actor: "app" },
+    );
+    assert.ok(candidateIngested !== null);
+    await repos.sources.save(candidateIngested.record);
+
+    const hydrated = {
+      response: {
+        issue: { key: "CI-4", summary: "Implement OAuth session timeout and token refresh", url: "", updatedAt: NOW },
+      },
+      gaps: [],
+      verifiedSourceIds: new Set<string>(),
+      edges: [],
+      issue: {
+        id: "jira:CI-4",
+        cloudId: CLOUD,
+        kind: "jiraIssue",
+        sourceId: "CI-4",
+        url: "",
+        title: "Implement OAuth session timeout and token refresh",
+      } as unknown as SourceRecord,
+      pages: [linkedIngested.record],
+      sectionTrees: [],
+      linkedDocuments: [
+        { sourceId: linkedIngested.record.id, document: sectionsFromXhtml(linkedStorage) },
+      ],
+      issueDocument: sectionsFromXhtml("<p>Implement OAuth session timeout and token refresh.</p>"),
+    } as unknown as HydratedIssueContext;
+
+    const result = await loadDiscovery(
+      { issueKey: "CI-4", cloudId: CLOUD, accountId: "acc-1", nowIso: NOW },
+      {
+        hydrate: async () => hydrated,
+        store,
+        readPage: async () => ({
+          status: 200,
+          body: { id: "4653057", body: { storage: { representation: "storage", value: candidateStorage } } },
+        }),
+      },
+    );
+
+    assert.equal(result.candidatesChecked, 1);
+    assert.equal(result.contradictions.length, 1, JSON.stringify(result.contradictions));
+    assert.equal(result.contradictions[0]!.kind, "quantity");
+    assert.deepEqual(
+      [result.contradictions[0]!.sourceA.sourceId, result.contradictions[0]!.sourceB.sourceId].sort(),
+      ["page:4423682", "page:4653057"],
+    );
+  });
+
+  it("fills an empty stored url from the asUser re-read (trigger-seeded page)", async () => {
+    const backend = createFakeStorage();
+    const store = createEntityStore({ backend, cloudId: CLOUD, clock: fixedClock(NOW) });
+    const repos = createRepositories(store);
+    const candidateStorage =
+      "<h2>Session Standard</h2><p>OAuth sessions must persist for 24 hours without re-authentication.</p>";
+    const seeded = sectionsFromXhtml(candidateStorage);
+    await repos.sections.save({
+      id: "sections:page:4653057",
+      cloudId: CLOUD,
+      sourceId: "page:4653057",
+      contentHash: "0".repeat(64),
+      sections: seeded.sections,
+      truncated: seeded.truncated,
+      builtAt: NOW,
+    });
+    const hydrated = {
+      response: {
+        issue: { key: "CI-4", summary: "Implement OAuth session timeout and token refresh", url: "", updatedAt: NOW },
+      },
+      gaps: [],
+      verifiedSourceIds: new Set<string>(),
+      edges: [],
+      issue: {
+        id: "jira:CI-4",
+        cloudId: CLOUD,
+        kind: "jiraIssue",
+        sourceId: "CI-4",
+        url: "",
+        title: "Implement OAuth session timeout and token refresh",
+      } as unknown as SourceRecord,
+      pages: [],
+      sectionTrees: [],
+      linkedDocuments: [],
+      issueDocument: sectionsFromXhtml("<p>Implement OAuth session timeout and token refresh.</p>"),
+    } as unknown as HydratedIssueContext;
+    const result = await loadDiscovery(
+      { issueKey: "CI-4", cloudId: CLOUD, accountId: "acc-1", nowIso: NOW },
+      {
+        hydrate: async () => hydrated,
+        store,
+        readPage: async () => ({
+          status: 200,
+          body: {
+            id: "4653057",
+            _links: { base: "https://one-atlas-xdza.atlassian.net/wiki", webui: "/wiki/spaces/C/pages/4653057" },
+            body: { storage: { representation: "storage", value: candidateStorage } },
+          },
+        }),
+      },
+    );
+    assert.equal(result.discovery.length, 1);
+    assert.ok(result.discovery[0]!.url.length > 0);
+    assert.ok(result.discovery[0]!.url.includes("4653057"));
   });
 
   it("drops a page the user cannot read and suggests nothing", async () => {

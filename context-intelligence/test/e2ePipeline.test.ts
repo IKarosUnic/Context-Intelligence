@@ -199,7 +199,7 @@ const jiraEvent = (key: string) => ({
 const pageEvent = (version: number) => ({
   eventType: "avi:confluence:updated:page",
   cloudId: CLOUD,
-  page: { id: 12345, version: { number: version } },
+  content: { id: "12345", type: "page", version: { number: version } },
 });
 
 const rowKeys = (backend: { rows: Map<string, unknown> }, prefix: string): string[] =>

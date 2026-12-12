@@ -101,6 +101,7 @@ export function reprocessEventFor(entry: DeadLetterEntry, cloudId: string): unkn
   return {
     eventType: isReadEvent ? entry.eventType : "avi:confluence:updated:page",
     cloudId,
-    page: { id: entry.sourceId },
+    // Documented payload shape: `content.id` (the parser also accepts `page.id`).
+    content: { id: entry.sourceId, type: "page" },
   };
 }

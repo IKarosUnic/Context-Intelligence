@@ -21,10 +21,12 @@ const jiraIssueEvent = {
   issue: { id: "10001", key: "PROJ-42" },
 };
 
+// Documented Confluence page payload: the page object is `content`
+// (developer.atlassian.com/platform/forge/events-reference/confluence).
 const pageEvent = {
   eventType: "avi:confluence:updated:page",
   cloudId: CLOUD,
-  page: { id: 12345, version: { number: 4 } },
+  content: { id: "12345", type: "page", version: { number: 4 } },
 };
 
 test("a valid Jira event gives a key and an updated signal", () => {
@@ -40,11 +42,15 @@ test("a valid Jira event gives a key and an updated signal", () => {
   assert.equal(parsed.event.deleted, false);
 });
 
-test("a valid page event accepts a numeric or string id", () => {
+test("a valid page event accepts the documented `content.id` and the legacy `page.id`", () => {
   const numeric = parseTriggerEvent(pageEvent, CLOUD);
-  const text = parseTriggerEvent({ ...pageEvent, page: { id: "12345" } }, CLOUD);
+  const legacy = parseTriggerEvent({
+    eventType: "avi:confluence:updated:page",
+    cloudId: CLOUD,
+    page: { id: 12345 },
+  }, CLOUD);
   assert.equal(numeric.ok, true);
-  assert.equal(text.ok, true);
+  assert.equal(legacy.ok, true);
   if (numeric.ok) {
     assert.equal(numeric.event.sourceRef, "page:12345");
   }
@@ -76,8 +82,8 @@ test("a bad or missing id is rejected", () => {
     const parsed = parseTriggerEvent({ ...jiraIssueEvent, issue }, CLOUD);
     assert.equal(parsed.ok, false);
   }
-  for (const page of [{}, { id: "abc" }, { id: -1 }]) {
-    const parsed = parseTriggerEvent({ ...pageEvent, page }, CLOUD);
+  for (const content of [{}, { id: "abc" }, { id: -1 }]) {
+    const parsed = parseTriggerEvent({ ...pageEvent, content }, CLOUD);
     assert.equal(parsed.ok, false);
   }
 });

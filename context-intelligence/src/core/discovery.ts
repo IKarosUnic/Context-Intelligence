@@ -81,7 +81,35 @@ const TECH_TERMS = new Set([
   "kafka", "cdn", "adf", "kvs", "forge", "jira", "confluence",
 ]);
 
+/**
+ * Plurals of technical terms count as the term itself: "sessions" is the same
+ * entity as "session", "tokens" the same as "token". Without this, pluralised
+ * prose loses the match against a singular query (live E2E: CI-4 "session
+ * timeout and token refresh" vs the ADR page "OAuth sessions ... persist").
+ */
+const PLURAL_TECH_TERMS: ReadonlyMap<string, string> = new Map<string, string>(
+  [...TECH_TERMS].map((term) => [`${term}s`, term] as const),
+);
+
+function canonicalEntity(value: string): string {
+  const lowered = value.toLowerCase();
+  return PLURAL_TECH_TERMS.get(lowered) ?? lowered;
+}
+
 const TOKEN_SPLIT = /[^a-z0-9áéíóúüñ]+/i;
+
+/**
+ * Stem a token to its singular form, so prose plurals match query terms.
+ * Only a trailing "s" is dropped, and only for words longer than 4 chars,
+ * so "access" keeps its sense (ends in "ss", never stripped) and short
+ * words are untouched. This is a match aid, not a linguistic stemmer.
+ */
+function stemToken(token: string): string {
+  if (token.length > 4 && token.endsWith("s") && !token.endsWith("ss")) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
 
 export function tokenize(text: string): string[] {
   const out: string[] = [];
@@ -93,7 +121,7 @@ export function tokenize(text: string): string[] {
     if (/^\d+$/.test(raw) && raw.length !== 3) {
       continue;
     }
-    out.push(raw);
+    out.push(stemToken(raw));
   }
   return out;
 }
@@ -107,15 +135,15 @@ export function entitiesOf(text: string): string[] {
       continue;
     }
     if (/^[A-Z]{2,}[A-Z0-9_-]*$/.test(value)) {
-      out.add(value.toLowerCase());
+      out.add(canonicalEntity(value));
       continue;
     }
     if (/\d/.test(value) && /[a-z]/i.test(value)) {
-      out.add(value.toLowerCase());
+      out.add(canonicalEntity(value));
       continue;
     }
-    if (TECH_TERMS.has(value.toLowerCase())) {
-      out.add(value.toLowerCase());
+    if (TECH_TERMS.has(value.toLowerCase()) || PLURAL_TECH_TERMS.has(value.toLowerCase())) {
+      out.add(canonicalEntity(value));
       continue;
     }
     if (/^\d{3}$/.test(value)) {
@@ -211,13 +239,18 @@ function evidenceFor(
 /**
  * Score every candidate against the query. A candidate below both thresholds
  * is not returned at all: a weak lead is noise, not context.
+ *
+ * Default threshold 0.30 (live E2E, CI-4 demo): a short issue summary has
+ * few query terms, so a page that matches 3 technical terms including the
+ * shared protocol entity scores ~0.31 and is a real lead, not noise. The
+ * matched-term floor (2) still rejects coincidental single-term overlaps.
  */
 export function discover(
   query: DiscoveryQuery,
   candidates: readonly DiscoveryDocument[],
   options: DiscoveryOptions = {},
 ): DiscoveryMatch[] {
-  const minScore = options.minScore ?? 0.35;
+  const minScore = options.minScore ?? 0.3;
   const minMatchedTerms = options.minMatchedTerms ?? 2;
   const maxResults = options.maxResults ?? 5;
   const excluded = options.excludeSourceIds ?? new Set<string>();

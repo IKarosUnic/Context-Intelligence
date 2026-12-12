@@ -19,6 +19,7 @@ import { createKvsBackend } from "./kvsBackend";
 import { createRepositories } from "./repositories";
 import { processEvent, type PipelineOutcome, type SourceRead } from "./eventPipeline";
 import { createDlq } from "./dlq";
+import { sha256Hex } from "../core/sha256";
 
 interface HttpResult {
   ok: boolean;
@@ -105,7 +106,8 @@ export async function handleProductEvent(
     clock: { nowIso: () => new Date().toISOString() },
   });
 
-  return processEvent(event, {
+  const cloudHash = sha256Hex(cloudId).slice(0, 8);
+  const outcome = await processEvent(event, {
     cloudId,
     store,
     repos: createRepositories(store),
@@ -138,13 +140,29 @@ export async function handleProductEvent(
       return result;
     },
   });
+  console.log(JSON.stringify({ ci: "trigger.cloud", product, cloudHash }));
+  return outcome;
 }
 
 /** Wrap a product handler so a thrown error becomes a coded result. */
 export function productTrigger(product: "jira" | "confluence") {
   return async (event: unknown, context: unknown): Promise<PipelineOutcome> => {
     try {
-      return await handleProductEvent(product, event, context);
+      const outcome = await handleProductEvent(product, event, context);
+      // Coded diagnostics only: status, reason and id counts. Never payload
+      // text, titles or bodies (see module header).
+      console.log(
+        JSON.stringify({
+          ci: "trigger.outcome",
+          product,
+          status: outcome.status,
+          reason: outcome.reason,
+          sourceId: outcome.sourceId,
+          gapsCreated: outcome.gapsCreated,
+          gapsResolved: outcome.gapsResolved,
+        }),
+      );
+      return outcome;
     } catch {
       return {
         status: "failed",

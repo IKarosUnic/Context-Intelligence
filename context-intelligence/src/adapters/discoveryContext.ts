@@ -17,11 +17,12 @@ import {
   discoveryDocumentFrom,
   type DiscoveryMatch,
 } from "../core/discovery";
-import { contradictionsBetween, type NormativeContradiction } from "../core/contradictions";
+import { contradictionsBetween, claimsFrom, type NormativeContradiction } from "../core/contradictions";
 import { loadIssueContextDetailed, type LoadIssueContextInput } from "./forgeContext";
 import type { SourceRecord } from "../core/types";
 import type { HydratedIssueContext } from "../core/hydration";
 import { systemClock } from "../core/hooks";
+import { sha256Hex } from "../core/sha256";
 
 export interface DiscoveryMatchView extends DiscoveryMatch {
   url: string;
@@ -94,6 +95,49 @@ function pageIdOf(sourceId: string): string | null {
   return /^page:(\d+)$/.exec(sourceId)?.[1] ?? null;
 }
 
+/**
+ * URL of a Confluence page re-read asUser. The v2 read carries `_links.webui`
+ * (relative); the parent path may be absent, so fall back to the numeric page
+ * URL. Returns "" only when neither shape is present. A discovered page
+ * seeded by the trigger has no stored record URL, and an empty URL would
+ * disable the link action in the panel (live E2E CI-4).
+ */
+function pageUrlOf(body: unknown, siteUrl: string | null): string {
+  if (body !== null && typeof body === "object") {
+    const links = (body as { _links?: unknown })._links;
+    if (links !== null && typeof links === "object") {
+      const webui = (links as { webui?: unknown }).webui;
+      if (typeof webui === "string" && webui.length > 0) {
+        if (siteUrl !== null && siteUrl.length > 0 && !webui.startsWith("http")) {
+          return `${siteUrl.replace(/\/+$/, "")}${webui.startsWith("/") ? "" : "/"}${webui}`;
+        }
+        return webui;
+      }
+    }
+  }
+  return "";
+}
+
+function siteUrlOf(body: unknown): string | null {
+  if (body === null || typeof body !== "object") {
+    return null;
+  }
+  const links = (body as { _links?: unknown })._links;
+  if (links === null || typeof links !== "object") {
+    return null;
+  }
+  const base = (links as { base?: unknown }).base;
+  if (typeof base === "string" && /^https?:\/\//.test(base)) {
+    return base.replace(/\/+$/, "");
+  }
+  const self = (links as { webui?: unknown }).webui;
+  if (typeof self === "string" && self.startsWith("http")) {
+    const match = /^(https?:\/\/[^/]+)/.exec(self);
+    return match?.[1] ?? null;
+  }
+  return null;
+}
+
 function recordText(document: SectionDocument): string {
   const parts: string[] = [];
   for (const section of document.sections) {
@@ -152,7 +196,11 @@ export async function loadDiscovery(
   // still yields a candidate id.
   let storedSectionIds: string[] = [];
   try {
-    const sectionRows = await store.list<Record<string, unknown>>("ci-section", "sections:page:", 200);
+    // Section trees are stored under the source id itself (`ci-section:page:12345`),
+    // see `repositories.sections.save`. The row `.id` field holds
+    // `sections:page:12345`. List with the key the repository actually writes;
+    // listing with `sections:page:` matches zero rows and discovery went blind.
+    const sectionRows = await store.list<Record<string, unknown>>("ci-section", "page:", 200);
     storedSectionIds = sectionRows
       .map((row) => (typeof row["sourceId"] === "string" ? (row["sourceId"] as string) : ""))
       .filter((id) => id.startsWith("page:"));
@@ -224,7 +272,12 @@ export async function loadDiscovery(
       skipped += 1;
       continue;
     }
-    readable.push({ record, document });
+    const readUrl = pageUrlOf(read.body, siteUrlOf(read.body));
+    readable.push({
+      record:
+        record.url.length === 0 && readUrl.length > 0 ? { ...record, url: readUrl } : record,
+      document,
+    });
   }
 
   const issueText = [
@@ -253,6 +306,22 @@ export async function loadDiscovery(
     documents,
     { excludeSourceIds: linked },
   );
+  // Live scoring diagnostics: the best candidate scores, whatever the
+  // threshold outcome, so a 0-match round is explainable in `forge logs`.
+  const probe = discover(
+    {
+      issueKey: hydrated.issue.id,
+      title: hydrated.response.issue.summary ?? hydrated.issue.title ?? hydrated.issue.id,
+      text: issueText,
+      sections: hydrated.issueDocument.sections.map((section) => ({
+        sectionId: section.sectionId,
+        headingPath: [...section.headingPath],
+        blocks: section.blocks.map((block) => ({ blockHash: block.blockHash, text: block.text })),
+      })),
+    },
+    documents,
+    { excludeSourceIds: linked, minScore: 0, minMatchedTerms: 1 },
+  );
 
   const byId = new Map(readable.map((item) => [item.record.id, item.record]));
   const discovery = matches.map((match) => ({
@@ -262,13 +331,47 @@ export async function loadDiscovery(
 
   const withIssue = [
     { sourceId: hydrated.issue.id, document: hydrated.issueDocument },
-    ...hydrated.sectionTrees.map((tree) => ({ sourceId: tree.sourceId, document: tree.after })),
+    // L8 live fix: `sectionTrees` only carries a linked page when it changed
+    // in this very read, so a later read compared the candidate against an
+    // empty set and every contradiction vanished. The current linked
+    // documents are always present.
+    ...(hydrated.linkedDocuments ?? hydrated.sectionTrees.map((tree) => ({ sourceId: tree.sourceId, document: tree.after }))),
     ...readable.map((item) => ({
       sourceId: item.record.id,
       document: item.document,
     })),
   ];
   const contradictions = contradictionsBetween(withIssue, { maxResults: 20 });
+
+  // Coded diagnostics only (counts and scores, never page/issue text): they
+  // make a live "0 matches" readable in `forge logs` without exposing data.
+  // Claim counts/values per document explain a vanished contradiction
+  // without ever logging the claim text itself.
+  const claimDiag = withIssue.map((item) => ({
+    src: item.sourceId,
+    claims: claimsFrom(item.sourceId, item.document).map((c) => `${c.kind}:${c.value}`),
+  }));
+  const candidateIds = [...storedById.keys()];
+  const candidateKinds = [...storedById.values()].map((row) => row.kind);
+  console.log(
+    JSON.stringify({
+      ci: "discovery.outcome",
+      cloudHash: sha256Hex(input.cloudId).slice(0, 8),
+      candidates: candidates.length,
+      candidateIds,
+      candidateKinds,
+      checked: readable.length,
+      skipped,
+      linked: linked.size,
+      linkedDocs: withIssue.length - 1 - readable.length,
+      discovery: discovery.length,
+      contradictions: contradictions.length,
+      probeScores: probe.map((m) => ({ src: m.sourceId, score: m.score, terms: m.matchedTerms })),
+      scores: discovery.map((m) => m.score),
+      matchedTerms: discovery.map((m) => m.matchedTerms.length),
+      claims: claimDiag,
+    }),
+  );
 
   return {
     issueKey: hydrated.issue.id,

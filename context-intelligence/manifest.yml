@@ -11,6 +11,16 @@
 # (see TASK_2_STEP_2_6_REPORT.md, live checklist).
 app:
   id: ari:cloud:ecosystem::app/f5b21a9d-2841-4490-b0d1-5281f5b1c406
+  # Cross-app compatibility (live E2E fix): without this block, the Jira and
+  # Confluence installations of this app are separate installs with separate
+  # KVS partitions, so a Confluence trigger's writes are invisible to the
+  # Jira panel resolver (discovery never saw the unlinked page). With it,
+  # both products share one installation and one storage namespace.
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
   licensing:
     enabled: true
   runtime:

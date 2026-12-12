@@ -29,7 +29,8 @@ const jiraEvent = (key: string, eventType = "avi:jira:updated:issue") => ({
 const pageEvent = (eventType = "avi:confluence:updated:page", version = 4) => ({
   eventType,
   cloudId: CLOUD,
-  page: { id: 12345, version: { number: version } },
+  // Documented payload: `content.id`, not `page.id`.
+  content: { id: "12345", type: "page", version: { number: version } },
 });
 
 /** PROJ-44 depends on PROJ-42. */

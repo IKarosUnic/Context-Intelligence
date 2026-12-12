@@ -20,7 +20,7 @@ app:
   # Discovery metadata for the rovo:mcp module (required from 5 Jan 2027).
   rovo:
     tag: ctxintel
-    description: Read-only context gaps, impact and section changes for Jira and Confluence.
+    description: Context gaps, impact, section changes and human-approved remediation for Jira and Confluence.
     keywords:
       - context-gaps
       - blast-radius
@@ -83,8 +83,9 @@ modules:
       function: ci-sweep
       interval: hour
 
-  # L3: read-only Rovo actions. Each one only reads: every actionVerb is GET,
-  # and the handler validates `asUser` before it runs a tool.
+  # L3/L8: four read actions and three approved write actions. A read action
+  # never writes. A write action needs `approved: true` and one operation key,
+  # runs asUser, and is idempotent per key. No trigger calls a write.
   action:
     - key: get-issue-context-brief
       function: ci-rovo-action
@@ -163,23 +164,134 @@ modules:
         outputType: OBJECT
         outputDomain: content
 
-  # L3: the Rovo agent and its MCP server expose the four actions above.
+    - key: create-remediation-subtask
+      function: ci-rovo-action
+      name: Create remediation subtask
+      description: Creates one subtask with the verification criteria. Needs explicit user approval and an operation key.
+      actionVerb: CREATE
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key the subtask belongs to, for example PROJ-42.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        summary:
+          title: Summary
+          description: Subtask summary, at most 200 characters.
+          type: string
+        description:
+          title: Description
+          description: Verification criteria, at most 4000 characters.
+          type: string
+      outputs:
+        subtask:
+          description: Write result with the created issue, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: subtask
+        outputType: OBJECT
+        outputDomain: context
+    - key: link-discovered-source
+      function: ci-rovo-action
+      name: Link discovered source
+      description: Links one discovered page or issue to the issue. Needs explicit user approval and an operation key.
+      actionVerb: CREATE
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key to link from.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        sourceId:
+          title: Source id
+          description: Discovered source id, for example page:12345.
+          type: string
+        sourceUrl:
+          title: Source URL
+          description: https URL of the discovered source.
+          type: string
+        sourceTitle:
+          title: Source title
+          description: Title shown on the link.
+          type: string
+      outputs:
+        link:
+          description: Write result with the remote link, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: link
+        outputType: OBJECT
+        outputDomain: context
+    - key: post-context-impact-note
+      function: ci-rovo-action
+      name: Post context impact note
+      description: Posts one structured comment with verified evidence ids. Needs explicit user approval and an operation key.
+      actionVerb: CREATE
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key to comment on.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        note:
+          title: Note
+          description: Comment text, at most 5000 characters. Evidence ids only, no hidden titles.
+          type: string
+      outputs:
+        note:
+          description: Write result with the comment, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: note
+        outputType: OBJECT
+        outputDomain: context
+
+  # L3: the Rovo agent and its MCP server expose the four read actions above
+  # and the three approved writes that follow them.
   rovo:agent:
     - key: ci-context-agent
       name: Context Intelligence
       description: Explains context gaps, impact and section changes for Jira and Confluence. Read-only.
       prompt: >-
-        You are a read-only context analyst. Use the available actions to explain
-        context gaps, blast radius, temporal drift and section changes for one
-        issue or page. Cite evidence ids. Never write to Jira or Confluence.
+        You are a context analyst. Use the read actions to explain context gaps,
+        blast radius, temporal drift and section changes, and cite evidence ids.
+        Never write without the user's explicit approval: ask first, then call a
+        write action with approved=true and one stable operation key.
       conversationStarters:
         - What changed in the linked specification page?
-        - Which issues are affected by this page change?
+        - Which pages look relevant but are not linked?
       actions:
         - get-issue-context-brief
         - analyze-blast-radius
         - detect-temporal-drift
         - explain-section-diff
+        - create-remediation-subtask
+        - link-discovered-source
+        - post-context-impact-note
   rovo:mcp:
     - key: ci-mcp-server
       name: Context Intelligence
@@ -188,6 +300,9 @@ modules:
         - analyze-blast-radius
         - detect-temporal-drift
         - explain-section-diff
+        - create-remediation-subtask
+        - link-discovered-source
+        - post-context-impact-note
 
 resources:
   - key: main-custom-ui
@@ -207,13 +322,15 @@ resources:
 #   before it runs any tool, so a revoked permission stops the call.
 # - storage:app: source records, graph, gaps, signals, impacts and audit rows.
 # No search scope: the app never searches or lists pages.
-# No write scope: every product call is a GET. The five scopes below are the
-# approved read-only set (TASK_2_APPROVED_SPEC.md Section 1, plus the asUser
-# identity read required by forge lint). Do not add a scope without approval.
+# L8: write:jira-work is the only write scope. It lets the three approved
+# remediation actions create a subtask, a remote link or a comment, always
+# asUser and only after an explicit approval. forge lint raises
+# MAJOR_VERSION_RULE for this scope; that change is intended and approved.
 permissions:
   scopes:
     - read:jira-work
     - read:jira-user
     - read:confluence-content.summary
     - read:page:confluence
+    - write:jira-work
     - storage:app

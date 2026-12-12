@@ -35,6 +35,8 @@ export interface HydratedIssueContext {
   pages: SourceRecord[];
   /** Pages whose stored tree differs from the current one. */
   sectionTrees: SectionTreePair[];
+  /** L8: the issue description as sections, so its claims have block ids. */
+  issueDocument: SectionDocument;
 }
 
 /**
@@ -90,5 +92,6 @@ export function emptyHydration(response: IssueContextResponse): HydratedIssueCon
     issue: null,
     pages: [],
     sectionTrees: [],
+    issueDocument: { sections: [], truncated: false },
   };
 }

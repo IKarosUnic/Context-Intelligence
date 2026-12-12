@@ -19,6 +19,8 @@ import type { HydratedIssueContext } from "../core/hydration";
 import { createRovoToolkit, type RovoInvocationOutcome } from "../rovo/mcp";
 import { hydratedPayload } from "../rovo/hydrate";
 import { loadIssueContextDetailed } from "../adapters/forgeContext";
+import { applyRemediation } from "../adapters/remediation";
+import { operationKeyFor, type RemediationKind } from "../rovo/remediation";
 
 /**
  * Real user-identity read. Forge throws or returns a non-ok status when the
@@ -71,6 +73,25 @@ export interface RovoActionDeps {
   asUserCheck?: () => Promise<boolean>;
 }
 
+/** L8: the only write actions. Each one needs an explicit approval. */
+const WRITE_TOOLS: Record<string, RemediationKind> = {
+  "create-remediation-subtask": "createSubtask",
+  "link-discovered-source": "linkSource",
+  "post-context-impact-note": "postNote",
+};
+
+export type RovoActionOutcome =
+  | RovoInvocationOutcome
+  | {
+      ok: true;
+      invocation: { tool: string; readOnly: false; asUser: true; cloudId: string; result: unknown };
+    }
+  | { ok: false; tool: string | null; reason: string };
+
+function optional(value: unknown): { value?: string } {
+  return typeof value === "string" && value.length > 0 ? { value } : {};
+}
+
 const HYDRATED_TOOLS = new Set([
   "get-issue-context-brief",
   "analyze-blast-radius",
@@ -89,7 +110,7 @@ export async function handleRovoAction(
   payload: unknown,
   context?: unknown,
   deps: RovoActionDeps = {},
-): Promise<RovoInvocationOutcome> {
+): Promise<RovoActionOutcome> {
   const outer = isRecord(payload) ? payload : {};
   const parameters = isRecord(outer.parameters) ? outer.parameters : outer;
   const payloadContext = isRecord(outer.context) ? outer.context : {};
@@ -131,6 +152,56 @@ export async function handleRovoAction(
       : typeof payloadContext.accountId === "string"
         ? payloadContext.accountId
         : undefined;
+
+  // L8: a write runs only when the caller approved it and named the issue.
+  // No hydration, no read, no side effect before both checks pass.
+  const writeKind = WRITE_TOOLS[tool];
+  if (writeKind !== undefined) {
+    const writeIssueKey = issueKeyFrom(args);
+    if (writeIssueKey === null) {
+      return { ok: false, tool, reason: "INVALID_INPUT" };
+    }
+    if (args["approved"] !== true) {
+      return { ok: false, tool, reason: "NOT_APPROVED" };
+    }
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    const operationKey =
+      typeof args["operationKey"] === "string" && args["operationKey"].length > 0
+        ? args["operationKey"]
+        : operationKeyFor(writeKind, writeIssueKey, [
+            String(args["summary"] ?? ""),
+            String(args["sourceId"] ?? ""),
+            String(args["note"] ?? ""),
+          ]);
+    const summary = optional(args["summary"]);
+    const description = optional(args["description"]);
+    const sourceId = optional(args["sourceId"]);
+    const sourceUrl = optional(args["sourceUrl"]);
+    const sourceTitle = optional(args["sourceTitle"]);
+    const note = optional(args["note"]);
+    const outcome = await applyRemediation({
+      kind: writeKind,
+      issueKey: writeIssueKey,
+      operationKey,
+      approved: true,
+      ...(summary.value === undefined ? {} : { summary: summary.value }),
+      ...(description.value === undefined ? {} : { description: description.value }),
+      ...(sourceId.value === undefined ? {} : { sourceId: sourceId.value }),
+      ...(sourceUrl.value === undefined ? {} : { sourceUrl: sourceUrl.value }),
+      ...(sourceTitle.value === undefined ? {} : { sourceTitle: sourceTitle.value }),
+      ...(note.value === undefined ? {} : { note: note.value }),
+      cloudId,
+      accountId: accountId ?? null,
+      nowIso,
+    });
+    if (!outcome.ok) {
+      return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
+    }
+    return {
+      ok: true,
+      invocation: { tool, readOnly: false, asUser: true, cloudId, result: outcome },
+    };
+  }
 
   let toolArgs: Readonly<Record<string, unknown>> = args;
   let hydrated: HydratedIssueContext | null = null;
@@ -200,7 +271,7 @@ export async function handleRovoAction(
 export const handler = async (
   payload: unknown,
   context?: unknown,
-): Promise<RovoInvocationOutcome> => {
+): Promise<RovoActionOutcome> => {
   try {
     return await handleRovoAction(payload, context);
   } catch {

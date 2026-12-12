@@ -321,6 +321,178 @@ export async function fetchIssueContext(issueKey: string): Promise<IssueContextV
   return parseIssueContext(result);
 }
 
+// ---------------------------------------------------------------------------
+// L8: hidden context, contradictions and approved remediation.
+// ---------------------------------------------------------------------------
+
+export interface DiscoveryEvidenceView {
+  sourceId: string;
+  blockHash: string;
+  headingPath: string[];
+}
+
+export interface DiscoveryMatchView {
+  sourceId: string;
+  kind: string;
+  title: string;
+  url: string;
+  score: number;
+  matchedTerms: string[];
+  evidence: DiscoveryEvidenceView[];
+}
+
+export interface ContradictionSideView {
+  sourceId: string;
+  blockHash: string;
+  text: string;
+  headingPath: string[];
+}
+
+export interface ContradictionView {
+  id: string;
+  subject: string;
+  kind: string;
+  sourceA: ContradictionSideView;
+  sourceB: ContradictionSideView;
+  reason: string;
+}
+
+export interface DiscoveryView {
+  issueKey: string;
+  checkedAt: string;
+  candidatesChecked: number;
+  candidatesSkipped: number;
+  discovery: DiscoveryMatchView[];
+  contradictions: ContradictionView[];
+  degradedReason?: string;
+}
+
+export interface RemediationPreviewView {
+  ok: boolean;
+  reason?: string;
+  preview?: string;
+  result?: { operationKey?: string; payload?: unknown };
+}
+
+export interface RemediationResultView {
+  ok: boolean;
+  reason?: string;
+  idempotent?: boolean;
+  preview?: string;
+}
+
+function side(value: unknown): ContradictionSideView | null {
+  if (!isRecord(value) || typeof value["sourceId"] !== "string") {
+    return null;
+  }
+  return {
+    sourceId: value["sourceId"],
+    blockHash: String(value["blockHash"] ?? ""),
+    text: String(value["text"] ?? ""),
+    headingPath: Array.isArray(value["headingPath"])
+      ? value["headingPath"].filter((part): part is string => typeof part === "string")
+      : [],
+  };
+}
+
+/** Strict: a row without both verified sides is dropped, never guessed. */
+export function parseDiscovery(value: unknown): DiscoveryView {
+  if (!isRecord(value)) {
+    throw new Error("The backend returned an unexpected discovery response.");
+  }
+  const discovery = Array.isArray(value["discovery"])
+    ? value["discovery"].filter(isRecord).map((item) => ({
+        sourceId: String(item["sourceId"] ?? ""),
+        kind: String(item["kind"] ?? ""),
+        title: String(item["title"] ?? ""),
+        url: String(item["url"] ?? ""),
+        score: typeof item["score"] === "number" ? item["score"] : 0,
+        matchedTerms: Array.isArray(item["matchedTerms"])
+          ? item["matchedTerms"].filter((term): term is string => typeof term === "string")
+          : [],
+        evidence: Array.isArray(item["evidence"])
+          ? item["evidence"].filter(isRecord).map((hit) => ({
+              sourceId: String(hit["sourceId"] ?? ""),
+              blockHash: String(hit["blockHash"] ?? ""),
+              headingPath: Array.isArray(hit["headingPath"])
+                ? hit["headingPath"].filter((part): part is string => typeof part === "string")
+                : [],
+            }))
+          : [],
+      }))
+    : [];
+  const contradictions = Array.isArray(value["contradictions"])
+    ? value["contradictions"]
+        .filter(isRecord)
+        .map((item) => {
+          const a = side(item["sourceA"]);
+          const b = side(item["sourceB"]);
+          if (a === null || b === null) {
+            return null;
+          }
+          return {
+            id: String(item["id"] ?? ""),
+            subject: String(item["subject"] ?? ""),
+            kind: String(item["kind"] ?? ""),
+            sourceA: a,
+            sourceB: b,
+            reason: String(item["reason"] ?? ""),
+          };
+        })
+        .filter((item): item is ContradictionView => item !== null)
+    : [];
+  return {
+    issueKey: String(value["issueKey"] ?? ""),
+    checkedAt: String(value["checkedAt"] ?? ""),
+    candidatesChecked:
+      typeof value["candidatesChecked"] === "number" ? value["candidatesChecked"] : 0,
+    candidatesSkipped:
+      typeof value["candidatesSkipped"] === "number" ? value["candidatesSkipped"] : 0,
+    discovery,
+    contradictions,
+    ...(typeof value["degradedReason"] === "string"
+      ? { degradedReason: value["degradedReason"] }
+      : {}),
+  };
+}
+
+export async function fetchDiscovery(issueKey: string): Promise<DiscoveryView> {
+  const result: unknown = await invoke("getDiscovery", { issueKey });
+  return parseDiscovery(result);
+}
+
+export async function previewRemediation(
+  input: Record<string, unknown>,
+): Promise<RemediationPreviewView> {
+  const result: unknown = await invoke("previewRemediation", input);
+  if (!isRecord(result)) {
+    return { ok: false, reason: "INVALID_RESPONSE" };
+  }
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
+    ...(typeof result["preview"] === "string" ? { preview: result["preview"] } : {}),
+    ...(isRecord(result["result"])
+      ? { result: result["result"] as RemediationPreviewView["result"] }
+      : {}),
+  };
+}
+
+export async function applyRemediation(
+  input: Record<string, unknown>,
+): Promise<RemediationResultView> {
+  const result: unknown = await invoke("applyRemediation", input);
+  if (!isRecord(result)) {
+    return { ok: false, reason: "INVALID_RESPONSE" };
+  }
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
+    ...(result["idempotent"] === true ? { idempotent: true } : {}),
+    ...(typeof result["preview"] === "string" ? { preview: result["preview"] } : {}),
+  };
+}
+
 export interface RecoveryStatusView {
   storageOk: boolean;
   dlqPending: number;

@@ -40,6 +40,7 @@ import type { Assessment, ContextGap, SourceRecord } from "../core/types";
 import {
   diffSectionDocuments,
   sectionDocumentId,
+  sectionsFromAdf,
   sectionsFromXhtml,
   type SectionDocument,
 } from "../core/adfDiff";
@@ -248,6 +249,19 @@ export async function loadIssueContextDetailed(
   });
   const { readable, coverage } = pageReads;
 
+  // L8: the description as sections, so a contradiction can cite the exact
+  // description block (`jira:KEY#hash`) and not only the issue title.
+  const rawDescription = (issueResult.body as { fields?: { description?: unknown } }).fields
+    ?.description;
+  const issueDocument: SectionDocument =
+    rawDescription !== null && typeof rawDescription === "object"
+      ? sectionsFromAdf(rawDescription)
+      : sectionsFromXhtml(
+          issueIngest.descriptionText.length === 0
+            ? "<p></p>"
+            : `<p>${escapeXml(issueIngest.descriptionText)}</p>`,
+        );
+
   const discoveryFailed = remoteResult.outcome !== "ok";
 
   // L7: a linked page that changed its requirement content is a gap for the
@@ -423,7 +437,18 @@ export async function loadIssueContextDetailed(
     issue: issueIngest.record,
     pages: readable.map((page) => page.record),
     sectionTrees,
+    issueDocument,
   };
+}
+
+/** Minimal XML escape for the plain-text description fallback. */
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
 /** Exposed for tests and for the audit trail: the rule ids in play. */

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { HumanBar, CausalTracer, BriefGroups, SandboxPanel } from "./CausalPanel";
+import { DiscoveryPanel } from "./DiscoveryPanel";
 import {
   currentIssueKey,
   fetchIssueContext,
@@ -110,7 +111,7 @@ export function ContextPanel() {
     <main style={styles.page}>
       <h1 style={styles.h1}>Context Intelligence</h1>
       <p style={styles.sub}>
-        Read-only. Context Intelligence never changes this issue.
+        Read-only by default. Jira changes only when you confirm a remediation.
       </p>
 
       {loading && <p style={styles.state}>Checking context…</p>}
@@ -249,6 +250,8 @@ export function ContextPanel() {
               </p>
             </section>
           ))}
+
+          <DiscoveryPanel issueKey={data.issue?.key ?? ""} />
 
           {data.hiddenGapCount > 0 && (
             <p style={styles.note}>

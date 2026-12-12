@@ -1,0 +1,238 @@
+/**
+ * L8: deterministic discovery, normative contradictions and approved writes.
+ *
+ * These tests use the real section parser, so block hashes are the ones the
+ * app would cite. No network call is made.
+ */
+
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { sectionsFromXhtml } from "../src/core/adfDiff.ts";
+import {
+  discover,
+  discoveryDocumentFrom,
+  entitiesOf,
+  tokenize,
+} from "../src/core/discovery.ts";
+import {
+  claimFrom,
+  contradictionsBetween,
+  findContradictions,
+  subjectOf,
+} from "../src/core/contradictions.ts";
+import { operationKeyFor, planRemediation } from "../src/rovo/remediation.ts";
+import { handleRovoAction } from "../src/events/rovoAction.ts";
+
+const CLOUD = "f447173c-f4b0-4e64-91ab-000a44fafb18";
+
+function page(sourceId: string, title: string, html: string) {
+  return discoveryDocumentFrom(sourceId, "confluencePage", title, sectionsFromXhtml(html));
+}
+
+const ISSUE = {
+  issueKey: "jira:CI-1",
+  title: "Payment API rate limiting",
+  text: [
+    "The payment gateway must return HTTP 429 when the rate limit is exceeded.",
+    "The access token TTL must be 60 minutes and OAuth2 is required.",
+  ].join("\n"),
+};
+
+const RELEVANT = page(
+  "page:900",
+  "Gateway integration notes",
+  "<h1>Gateway integration</h1><p>The payment gateway returns HTTP 429 for a rate limit. The access token TTL is 60 minutes and OAuth2 is used.</p>",
+);
+
+const UNRELATED = page(
+  "page:901",
+  "Office relocation",
+  "<h1>Office</h1><p>The office moves to the third floor in May. Parking badges change.</p>",
+);
+
+describe("deterministic discovery", () => {
+  it("suggests one unlinked page with the exact blocks that matched", () => {
+    const matches = discover(ISSUE, [RELEVANT, UNRELATED]);
+    assert.equal(matches.length, 1);
+    const match = matches[0]!;
+    assert.equal(match.sourceId, "page:900");
+    assert.equal(match.evidenceClass, "suggested_discovery");
+    assert.ok(match.score >= 0.35);
+    assert.ok(match.matchedTerms.length >= 2);
+    assert.ok(match.matchedTerms.includes("gateway"));
+    assert.ok(match.evidence.length > 0);
+    for (const item of match.evidence) {
+      assert.equal(item.sourceId, "page:900");
+      assert.match(item.blockHash, /^[0-9a-f]{16}$/);
+    }
+    // A lead cites blocks, never another source.
+    assert.ok(match.evidence.every((item) => item.sourceId === "page:900"));
+  });
+
+  it("says nothing when the candidate shares no technical term", () => {
+    assert.deepEqual(discover(ISSUE, [UNRELATED]), []);
+  });
+
+  it("only ever scores the candidates it was given", () => {
+    // The caller passes pages the user read asUser. The engine has no other
+    // source of candidates, so a forbidden page cannot appear.
+    const matches = discover(ISSUE, [RELEVANT]);
+    assert.deepEqual(
+      matches.map((match) => match.sourceId),
+      ["page:900"],
+    );
+  });
+
+  it("never suggests a source the caller excluded", () => {
+    const matches = discover(ISSUE, [RELEVANT], {
+      excludeSourceIds: new Set(["page:900"]),
+    });
+    assert.deepEqual(matches, []);
+  });
+
+  it("keeps tokenisation and entity extraction stable", () => {
+    for (const term of ["oauth2", "token", "http", "429"]) {
+      assert.ok(tokenize("The OAuth2 token must return HTTP 429").includes(term), term);
+    }
+    for (const entity of ["oauth2", "429", "ci-1"]) {
+      assert.ok(entitiesOf("OAuth2 with HTTP 429 and CI-1").includes(entity), entity);
+    }
+  });
+});
+
+describe("normative contradictions", () => {
+  it("reports a numeric conflict with both verified block ids", () => {
+    const a = sectionsFromXhtml("<h1>Token</h1><p>The access token TTL must be 60 minutes.</p>");
+    const b = sectionsFromXhtml("<h1>Token</h1><p>The access token TTL must be 15 minutes.</p>");
+    const found = contradictionsBetween([
+      { sourceId: "page:900", document: a },
+      { sourceId: "page:901", document: b },
+    ]);
+    assert.equal(found.length, 1);
+    const hit = found[0]!;
+    assert.equal(hit.kind, "quantity");
+    assert.equal(hit.evidenceClass, "confirmed");
+    assert.equal(hit.sourceA.sourceId, "page:900");
+    assert.equal(hit.sourceB.sourceId, "page:901");
+    assert.match(hit.sourceA.blockHash, /^[0-9a-f]{16}$/);
+    assert.match(hit.sourceB.blockHash, /^[0-9a-f]{16}$/);
+    assert.notEqual(hit.sourceA.blockHash, hit.sourceB.blockHash);
+    assert.ok(hit.reason.includes("60 minutes"));
+    assert.ok(hit.reason.includes("15 minutes"));
+  });
+
+  it("reports a prohibition against a positive requirement", () => {
+    const a = sectionsFromXhtml("<p>The legacy endpoint must not be removed.</p>");
+    const b = sectionsFromXhtml("<p>The legacy endpoint must be removed.</p>");
+    const found = contradictionsBetween([
+      { sourceId: "page:900", document: a },
+      { sourceId: "jira:CI-1", document: b },
+    ]);
+    assert.equal(found.length, 1);
+    assert.ok(found[0]!.reason.includes("forbids"));
+  });
+
+  it("does not pair claims from the same source or on different subjects", () => {
+    const sameSource = findContradictions([
+      claimFrom("page:900", "sec:1", [], "h1", "The token TTL must be 60 minutes.")!,
+      claimFrom("page:900", "sec:2", [], "h2", "The token TTL must be 15 minutes.")!,
+    ]);
+    assert.deepEqual(sameSource, []);
+    const a = sectionsFromXhtml("<p>The access token TTL must be 60 minutes.</p>");
+    const b = sectionsFromXhtml("<p>The refresh token TTL must be 15 minutes.</p>");
+    assert.deepEqual(
+      contradictionsBetween([
+        { sourceId: "page:900", document: a },
+        { sourceId: "page:901", document: b },
+      ]),
+      [],
+    );
+  });
+
+  it("builds a subject from technical words only", () => {
+    assert.equal(subjectOf("The access token TTL must be 60 minutes."), "access token ttl");
+  });
+});
+
+describe("approved remediation plans", () => {
+  const base = {
+    issueKey: "CI-1",
+    operationKey: "rm:createSubtask:CI-1:abcdef0123456789",
+    approved: true,
+  } as const;
+
+  it("refuses a plan that was not approved", () => {
+    const result = planRemediation({
+      ...base,
+      approved: false,
+      kind: "postNote",
+      note: "Context changed.",
+    });
+    if (result.ok) {
+      assert.fail("expected a refusal");
+    }
+    assert.equal(result.reason, "NOT_APPROVED");
+  });
+
+  it("refuses a weak operation key and a non-https link", () => {
+    assert.equal(
+      planRemediation({ ...base, operationKey: "short", kind: "postNote", note: "x" }).ok,
+      false,
+    );
+    assert.equal(
+      planRemediation({
+        ...base,
+        kind: "linkSource",
+        sourceId: "page:900",
+        sourceUrl: "http://example.com/page",
+        sourceTitle: "Gateway notes",
+      }).ok,
+      false,
+    );
+  });
+
+  it("builds the exact subtask payload and preview", () => {
+    const result = planRemediation({
+      ...base,
+      kind: "createSubtask",
+      summary: "Clarify token TTL",
+      description: "Confirm whether the TTL is 15 or 60 minutes.",
+    });
+    if (!result.ok) {
+      assert.fail(result.reason);
+    }
+    assert.equal(result.plan.payload.path, "/rest/api/3/issue");
+    const fields = result.plan.payload.body["fields"] as Record<string, unknown>;
+    assert.deepEqual(fields["parent"], { key: "CI-1" });
+    assert.deepEqual(fields["project"], { key: "CI" });
+    assert.ok(result.plan.preview.includes("Clarify token TTL"));
+  });
+
+  it("derives a stable idempotency key per operation", () => {
+    const first = operationKeyFor("linkSource", "CI-1", ["page:900"]);
+    const again = operationKeyFor("linkSource", "CI-1", ["page:900"]);
+    const other = operationKeyFor("linkSource", "CI-1", ["page:901"]);
+    assert.equal(first, again);
+    assert.notEqual(first, other);
+    assert.match(first, /^rm:linkSource:CI-1:[0-9a-f]{16}$/);
+  });
+});
+
+describe("write safety at the Rovo boundary", () => {
+  it("refuses a write tool without explicit approval", async () => {
+    const outcome = await handleRovoAction(
+      {
+        context: { moduleKey: "create-remediation-subtask", cloudId: CLOUD },
+        issueId: "CI-1",
+        summary: "Clarify TTL",
+        description: "Ask the owner.",
+      },
+      { cloudId: CLOUD, accountId: "acc-1" },
+      { now: () => "2026-12-12T12:00:00.000Z" },
+    );
+    if (outcome.ok) {
+      assert.fail("expected a refusal");
+    }
+    assert.equal(outcome.reason, "NOT_APPROVED");
+  });
+});

@@ -8,7 +8,8 @@
  *   section tree. Every output points at a `sourceId` + `blockHash` that the
  *   caller verified. Anything else is dropped and counted, never repaired.
  */
-import type { HumanProfile } from "../core/humanContext";
+import { profileTier, type HumanProfile, type ProfileView } from "../core/humanContext";
+import type { CodeMatch } from "../core/codeContext";
 import type { ContextGap } from "../core/types";
 import type { BlastRadius } from "../core/propagation";
 import { coalesceGaps } from "../core/relevance";
@@ -38,10 +39,14 @@ export interface BriefInput {
   reviewedSourceIds?: ReadonlySet<string>;
   /** L3: the exact sections that changed, with their block evidence. */
   sections?: BriefSectionInput[];
+  /** P1: indexed modules that match this requirement. */
+  codeMatches?: CodeMatch[];
 }
 export interface SynthesizedBrief {
   title: string; summary: string; bullets: Array<{ text: string; evidenceIds: string[] }>;
   evidenceIds: string[]; readinessUnchanged: true; profileApplied: boolean;
+  /** P1: the practical view for this profile, or null without a profile. */
+  profileView?: ProfileView | null;
 }
 
 export interface Obligation {
@@ -144,6 +149,13 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
     const intro = fam === "onboarding" ? "New to this area — start with the first item and follow its evidence links."
       : fam === "deep-specialist" ? "Specialist view — full causal paths below."
       : "Working view — key findings first.";
+    const profileView = buildProfileView({
+      profile,
+      gaps: verifiedGaps,
+      ...(input.sections === undefined ? {} : { sections: input.sections }),
+      verifiedEvidenceIds: input.verifiedEvidenceIds,
+      ...(input.codeMatches === undefined ? {} : { codeMatches: input.codeMatches }),
+    });
     return {
       title: `Context for ${role} (${focus})`,
       summary: `${intro} Readiness was not changed by this brief.`,
@@ -151,9 +163,142 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
       evidenceIds: [...new Set(bullets.flatMap((b) => b.evidenceIds))],
       readinessUnchanged: true,
       profileApplied: profile !== null,
+      profileView,
     };
   },
 };
+
+/**
+ * P1: the practical view a profile gets. Every id was verified by the caller;
+ * readiness is never computed here. This changes only what the user reads
+ * first, not what the engine found.
+ */
+export interface ProfileViewInput {
+  profile: HumanProfile | null;
+  gaps: readonly ContextGap[];
+  sections?: readonly BriefSectionInput[];
+  verifiedEvidenceIds: ReadonlySet<string>;
+  codeMatches?: readonly CodeMatch[];
+  driftCount?: number;
+  changes?: readonly CoordinationSignal[];
+  reviewedSourceIds?: ReadonlySet<string>;
+}
+
+function sectionIds(change: BriefSectionInput, verified: ReadonlySet<string>): string[] {
+  const ids = change.evidence.map((item) => `${item.sourceId}#${item.blockHash}`);
+  return [...new Set(ids.filter((id) => verified.has(id)))];
+}
+
+function sectionLabel(change: BriefSectionInput): string {
+  return change.headingPath.length === 0 ? "document body" : change.headingPath.join(" / ");
+}
+
+function confirmedGaps(gaps: readonly ContextGap[], verified: ReadonlySet<string>): ContextGap[] {
+  return gaps.filter(
+    (gap) =>
+      gap.evidenceClass !== "requires_human_validation" &&
+      gap.ruleId !== "closedDependency" &&
+      gap.evidenceIds.every((id) => verified.has(id)),
+  );
+}
+
+export function buildProfileView(input: ProfileViewInput): ProfileView | null {
+  const tier = profileTier(input.profile);
+  if (tier === "plain") {
+    return null;
+  }
+  const gaps = confirmedGaps(input.gaps, input.verifiedEvidenceIds);
+  const changes = (input.sections ?? []).filter(
+    (change) => change.changeKind !== "cosmetic" && sectionIds(change, input.verifiedEvidenceIds).length > 0,
+  );
+  const codeMatches = input.codeMatches ?? [];
+  const driftCount = input.driftCount ?? 0;
+
+  if (tier === "onboarding") {
+    const readFirst = changes.slice(0, 5).map((change) => ({
+      label: `${change.changeKind} in ${sectionLabel(change)}`,
+      evidenceIds: sectionIds(change, input.verifiedEvidenceIds),
+    }));
+    for (const gap of gaps.slice(0, 5 - readFirst.length)) {
+      readFirst.push({ label: gap.explanation, evidenceIds: [...gap.evidenceIds] });
+    }
+    const checklist = ["Read each cited block before you edit."];
+    if (driftCount > 0) {
+      checklist.push(
+        `${driftCount} linked page(s) changed after work started. Confirm the current requirement with the page owner.`,
+      );
+    }
+    if (gaps.length > 0) {
+      checklist.push("Resolve each open finding, or record why it is not a blocker.");
+    }
+    if (codeMatches.length > 0) {
+      checklist.push("Open the suggested entry points and confirm they own this requirement.");
+    }
+    checklist.push("Run the project checks and record the result in the ticket.");
+    return {
+      kind: "startup-guide",
+      objective:
+        changes.length > 0
+          ? `Make the code match the changed requirement in "${sectionLabel(changes[0]!)}".`
+          : gaps.length > 0
+            ? `Close the open context finding before you touch code: ${gaps[0]!.explanation}`
+            : "Check this task against its linked requirements before you change code.",
+      readFirst,
+      codeEntryPoints: codeMatches.slice(0, 6).map((match) => ({
+        path: match.path,
+        symbols: [...match.symbols],
+        matchedTerms: [...match.matchedTerms],
+      })),
+      checklist,
+    };
+  }
+
+  if (tier === "compact") {
+    const blocking = gaps.filter((gap) =>
+      ["brokenLink", "missingDocument", "closedDependency", "noOwner"].includes(gap.ruleId),
+    );
+    return {
+      kind: "compact",
+      normativeDiffs: changes.slice(0, 10).map((change) => ({
+        label: `${change.changeKind} in ${sectionLabel(change)}`,
+        evidenceIds: sectionIds(change, input.verifiedEvidenceIds),
+      })),
+      blockingDependencies: blocking.slice(0, 10).map((gap) => ({
+        label: gap.explanation,
+        evidenceIds: [...gap.evidenceIds],
+      })),
+      temporalDrift:
+        driftCount === 0
+          ? []
+          : [`${driftCount} linked page(s) changed after work started.`],
+    };
+  }
+
+  const recommendations = coordinationRecommendations(
+    [...(input.changes ?? [])],
+    input.reviewedSourceIds ?? new Set<string>(),
+  );
+  const changedSources = recommendations.map((rec) => ({
+    sourceId: rec.sourceId,
+    affectedRoles: [...rec.affectedRoles] as HumanProfile["activeRole"][],
+    evidenceIds: [...rec.evidenceIds],
+  }));
+  const affectedRoles = [...new Set(changedSources.flatMap((item) => item.affectedRoles))];
+  const withoutOwner = gaps
+    .filter((gap) => gap.ruleId === "noOwner")
+    .slice(0, 10)
+    .map((gap) => ({ label: gap.explanation, evidenceIds: [...gap.evidenceIds] }));
+  return {
+    kind: "coordination",
+    changedSources,
+    affectedRoles,
+    withoutOwner,
+    note:
+      changedSources.length === 0
+        ? "No unreviewed change crossed a role boundary in this read."
+        : `${changedSources.length} changed source(s) need a named owner in Dev, QA or architecture.`,
+  };
+}
 
 /** First four significant words: the subject two obligations share or not. */
 function subjectKey(text: string): string {

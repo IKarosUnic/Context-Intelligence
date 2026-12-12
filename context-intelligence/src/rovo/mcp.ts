@@ -149,11 +149,18 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
       const input: BriefInput = {
         gaps: Array.isArray(payload.gaps) ? (payload.gaps as ContextGap[]) : [],
         verifiedEvidenceIds: asStringSet(payload.verifiedEvidenceIds),
-        profile: null,
+        profile: isRecord(payload.profile) ? (payload.profile as unknown as BriefInput["profile"]) : null,
         blast: null,
       };
       const sections = asBriefSections(payload.sections);
-      return getIssueContextBrief(sections === undefined ? input : { ...input, sections });
+      const codeMatches = Array.isArray(payload.codeMatches)
+        ? (payload.codeMatches as BriefInput["codeMatches"])
+        : undefined;
+      return getIssueContextBrief({
+        ...input,
+        ...(sections === undefined ? {} : { sections }),
+        ...(codeMatches === undefined ? {} : { codeMatches }),
+      });
     }
     case "analyze-blast-radius": {
       if (!Array.isArray(payload.edges) || typeof payload.startId !== "string") {

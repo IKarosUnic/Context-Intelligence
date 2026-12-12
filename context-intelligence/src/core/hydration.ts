@@ -10,6 +10,8 @@
 import type { IssueContextResponse } from "./panel";
 import type { ContextGap, Relationship, SourceRecord } from "./types";
 import type { SectionDiff, SectionDocument } from "./adfDiff";
+import type { CodeMatch } from "./codeContext";
+import type { HumanProfile } from "./humanContext";
 
 /** One page, its stored tree, its current tree and the proven diff. */
 export interface SectionTreePair {
@@ -37,6 +39,10 @@ export interface HydratedIssueContext {
   sectionTrees: SectionTreePair[];
   /** L8: the issue description as sections, so its claims have block ids. */
   issueDocument: SectionDocument;
+  /** P1: the calling user's profile, or null when none is stored. */
+  profile?: HumanProfile | null;
+  /** P1: indexed modules that match this issue, never an invented path. */
+  codeMatches?: CodeMatch[];
 }
 
 /**

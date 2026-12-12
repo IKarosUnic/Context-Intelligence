@@ -20,7 +20,12 @@ import { createRovoToolkit, type RovoInvocationOutcome } from "../rovo/mcp";
 import { hydratedPayload } from "../rovo/hydrate";
 import { loadIssueContextDetailed } from "../adapters/forgeContext";
 import { applyRemediation } from "../adapters/remediation";
-import { operationKeyFor, type RemediationKind } from "../rovo/remediation";
+import {
+  contextBriefNote,
+  guidedSubtaskDraft,
+  operationKeyFor,
+  type RemediationKind,
+} from "../rovo/remediation";
 
 /**
  * Real user-identity read. Forge throws or returns a non-ok status when the
@@ -75,9 +80,13 @@ export interface RovoActionDeps {
 
 /** L8: the only write actions. Each one needs an explicit approval. */
 const WRITE_TOOLS: Record<string, RemediationKind> = {
+  "create-guided-subtask": "createSubtask",
+  "publish-context-brief": "postNote",
+  // P1 keeps the L8 names as aliases: an installed Rovo agent or MCP client
+  // that still sends the old key gets the same approved action.
   "create-remediation-subtask": "createSubtask",
-  "link-discovered-source": "linkSource",
   "post-context-impact-note": "postNote",
+  "link-discovered-source": "linkSource",
 };
 
 export type RovoActionOutcome =
@@ -173,12 +182,61 @@ export async function handleRovoAction(
             String(args["sourceId"] ?? ""),
             String(args["note"] ?? ""),
           ]);
-    const summary = optional(args["summary"]);
-    const description = optional(args["description"]);
+    let summary = optional(args["summary"]);
+    let description = optional(args["description"]);
     const sourceId = optional(args["sourceId"]);
     const sourceUrl = optional(args["sourceUrl"]);
     const sourceTitle = optional(args["sourceTitle"]);
-    const note = optional(args["note"]);
+    let note = optional(args["note"]);
+
+    // P1: a guided subtask and a context brief can be built from the same live
+    // read the panel uses. Only the two writes that need it hydrate; the link
+    // write never reads, and no write runs without `approved: true`.
+    const needsGuided = writeKind === "createSubtask" && (summary.value === undefined || description.value === undefined);
+    const needsBrief = writeKind === "postNote" && note.value === undefined;
+    if (needsGuided || needsBrief) {
+      const hydrate = deps.hydrate ?? loadIssueContextDetailed;
+      let writeHydration: HydratedIssueContext;
+      try {
+        writeHydration = await hydrate({
+          issueKey: writeIssueKey,
+          cloudId,
+          accountId: accountId ?? null,
+          nowIso,
+        });
+      } catch {
+        return { ok: false, tool, reason: "TOOL_FAILED" };
+      }
+      if (writeHydration.response.issue === null) {
+        return {
+          ok: false,
+          tool,
+          reason: writeHydration.response.errorCode === "FORBIDDEN" ? "AS_USER_REQUIRED" : "INVALID_INPUT",
+        };
+      }
+      if (needsGuided) {
+        const role =
+          typeof args["role"] === "string"
+            ? args["role"]
+            : writeHydration.profile?.activeRole ?? "developer";
+        const draft = guidedSubtaskDraft({
+          issueKey: writeIssueKey,
+          role,
+          gaps: writeHydration.gaps,
+        });
+        summary = { value: draft.summary };
+        description = { value: draft.description };
+      }
+      if (needsBrief) {
+        note = {
+          value: contextBriefNote({
+            issueKey: writeIssueKey,
+            checkedAt: writeHydration.response.checkedAt,
+            gaps: writeHydration.gaps,
+          }),
+        };
+      }
+    }
     const outcome = await applyRemediation({
       kind: writeKind,
       issueKey: writeIssueKey,

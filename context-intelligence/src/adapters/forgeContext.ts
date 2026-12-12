@@ -32,7 +32,10 @@ import { runRules, requirementChangeGap, temporalDriftFindings } from "../core/r
 import { blastRadius, temporalDrift } from "../core/propagation";
 import { coalesceGaps } from "../core/relevance";
 import { unknownLinkLiteralTelemetry } from "../core/linkLabels";
-import { normaliseProfile, DEFAULT_PROFILE, type HumanProfile } from "../core/humanContext";
+import { normaliseProfile, DEFAULT_PROFILE, type CoordinationSignal, type HumanProfile } from "../core/humanContext";
+import { relatedCodeModules, type CodeMatch } from "../core/codeContext";
+import { buildProfileView, type BriefSectionInput } from "../intelligence/adapter";
+import { loadCodeIndex } from "./codeIndex";
 import { buildIssueContextResponse, degradedResponse, type IssueContextResponse } from "../core/panel";
 import { classifyStatus, denialFor, type ReadOutcome, type ReasonCode } from "../core/authz";
 import { POLICY_V1 } from "../core/policy";
@@ -402,6 +405,70 @@ export async function loadIssueContextDetailed(
   const briefs = coalesceGaps(gaps, { blastScore: blast.totalScore, driftGapIds: new Set(driftGaps.map(g=>g.id)) });
   let profile: HumanProfile | null = null;
   try { const raw = accountId ? await repos.profiles.get(accountId) : null; profile = accountId ? normaliseProfile(raw ?? DEFAULT_PROFILE, cloudId, accountId, nowIso) : null; } catch { profile = null; }
+
+  // P1: match the indexed modules against the task and its requirements. A
+  // failed or empty index yields no suggestion, never a guessed path.
+  let codeMatches: CodeMatch[] = [];
+  try {
+    const stored = await loadCodeIndex(cloudId);
+    if (stored !== null) {
+      const texts = [
+        issueIngest.record.title ?? "",
+        issueIngest.descriptionText,
+        ...gaps.map((gap) => gap.explanation),
+        ...sectionTrees.flatMap((pair) => pair.diff.changes.map((change) => change.headingPath.join(" "))),
+      ];
+      codeMatches = relatedCodeModules(stored.index, texts);
+    }
+  } catch {
+    codeMatches = [];
+  }
+
+  const briefSections: BriefSectionInput[] = [];
+  for (const gap of gaps) {
+    if (gap.sectionId === undefined || gap.headingPath === undefined || gap.changeKind === undefined) {
+      continue;
+    }
+    if (gap.changeKind === "cosmetic") {
+      continue;
+    }
+    const evidence: Array<{ sourceId: string; blockHash: string }> = [];
+    for (const id of gap.evidenceIds) {
+      const at = id.indexOf("#");
+      if (at <= 0) {
+        continue;
+      }
+      evidence.push({ sourceId: id.slice(0, at), blockHash: id.slice(at + 1) });
+    }
+    if (evidence.length === 0) {
+      continue;
+    }
+    briefSections.push({
+      sectionId: gap.sectionId,
+      headingPath: [...gap.headingPath],
+      changeKind: gap.changeKind,
+      evidence,
+    });
+  }
+  const coordinationChanges: CoordinationSignal[] = sectionTrees.flatMap((pair) =>
+    pair.diff.changes
+      .filter((change) => change.changeKind !== "cosmetic")
+      .map((change) => ({
+        sourceId: pair.sourceId,
+        changedAt: nowIso,
+        evidenceIds: change.evidence.map((item) => `${item.sourceId}#${item.blockHash}`),
+      })),
+  );
+  const profileView = buildProfileView({
+    profile,
+    gaps,
+    sections: briefSections,
+    verifiedEvidenceIds: verifiedAll,
+    codeMatches,
+    driftCount: driftGaps.length,
+    changes: coordinationChanges,
+  });
+
   const response = buildIssueContextResponse({
     issue: issueIngest.record,
     pages: readable.map((page) => page.record),
@@ -414,7 +481,7 @@ export async function loadIssueContextDetailed(
     discoveryFailed,
     descriptionUnavailable: issueIngest.descriptionState !== "present",
     descriptionState: issueIngest.descriptionState,
-    briefs, blastRadius: blast, temporalDrift: driftFacts, profile, linkTelemetry: unknownLinkLiteralTelemetry(issueIngest.links),
+    briefs, blastRadius: blast, temporalDrift: driftFacts, profile, profileView, codeMatches, linkTelemetry: unknownLinkLiteralTelemetry(issueIngest.links),
     needsSpec: issueIngest.labels.includes(POLICY_V1.needsSpecLabel),
     ...(degradedReason === undefined ? {} : { degradedReason }),
     ...(errorCode === undefined ? {} : { errorCode }),
@@ -438,6 +505,8 @@ export async function loadIssueContextDetailed(
     pages: readable.map((page) => page.record),
     sectionTrees,
     issueDocument,
+    profile,
+    codeMatches,
   };
 }
 

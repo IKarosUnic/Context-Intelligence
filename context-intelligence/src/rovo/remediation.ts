@@ -195,6 +195,121 @@ export function planRemediation(input: RemediationInput): PlanResult {
   return { ok: false, reason: "UNSUPPORTED_KIND" };
 }
 
+/** P1: one changed section, as the verifier saw it. */
+export interface GuidedSection {
+  headingPath: string[];
+  changeKind: string;
+  evidenceIds: string[];
+}
+
+export interface GuidedGap {
+  explanation: string;
+  ruleId: string;
+  evidenceIds: string[];
+  headingPath?: string[];
+  changeKind?: string;
+}
+
+function sectionLabel(path: readonly string[]): string {
+  return path.length === 0 ? "document body" : path.join(" / ");
+}
+
+function sectionsOf(gaps: readonly GuidedGap[]): GuidedSection[] {
+  const out: GuidedSection[] = [];
+  for (const gap of gaps) {
+    if (gap.headingPath === undefined || gap.changeKind === undefined) {
+      continue;
+    }
+    if (gap.changeKind === "cosmetic") {
+      continue;
+    }
+    out.push({
+      headingPath: [...gap.headingPath],
+      changeKind: gap.changeKind,
+      evidenceIds: gap.evidenceIds.filter((id) => id.includes("#")),
+    });
+  }
+  return out;
+}
+
+/**
+ * P1: a subtask draft from verified findings, adapted to the role.
+ * - Junior / Dev: an implementation checklist with the blocks to read first.
+ * - QA: test criteria derived from each changed section.
+ * - Tech Lead / PM: coordination steps with a named owner per change.
+ * Every line cites an evidence id that the caller verified.
+ */
+export function guidedSubtaskDraft(input: {
+  issueKey: string;
+  role: string;
+  gaps: readonly GuidedGap[];
+}): { summary: string; description: string } {
+  const issueKey = input.issueKey.trim().toUpperCase();
+  const role = input.role === "qa" || input.role === "tech-lead" || input.role === "pm" ? input.role : "developer";
+  const sections = sectionsOf(input.gaps);
+  const evidence = [...new Set(input.gaps.flatMap((gap) => gap.evidenceIds))].slice(0, 10);
+  const lines: string[] = [];
+
+  if (role === "qa") {
+    lines.push(`Verify the current requirement for ${issueKey}.`);
+    for (const section of sections) {
+      lines.push(`Test: ${sectionLabel(section.headingPath)} (${section.changeKind}).`);
+      lines.push(`Evidence: ${section.evidenceIds.slice(0, 3).join(", ") || "none recorded"}.`);
+      lines.push("Check the old behaviour still passes, then check the new wording.");
+    }
+    if (sections.length === 0) {
+      lines.push("No section change is visible. Confirm the linked page before you test.");
+    }
+  } else if (role === "tech-lead" || role === "pm") {
+    lines.push(`Coordinate the change in ${issueKey}.`);
+    for (const section of sections) {
+      lines.push(`Assign an owner for ${sectionLabel(section.headingPath)} (${section.changeKind}).`);
+    }
+    lines.push("Confirm Dev and QA reviewed the cited blocks before work continues.");
+  } else {
+    lines.push(`Implement the current requirement for ${issueKey}.`);
+    if (sections.length > 0) {
+      lines.push("Read first:");
+      for (const section of sections.slice(0, 5)) {
+        lines.push(`- ${sectionLabel(section.headingPath)} (${section.changeKind}): ${section.evidenceIds.slice(0, 2).join(", ") || "no block id"}`);
+      }
+    }
+    lines.push("Steps:");
+    lines.push("1. Confirm the cited requirement is still current.");
+    lines.push("2. Change the smallest code path that satisfies it.");
+    lines.push("3. Run the project checks and record the result here.");
+  }
+  lines.push(`Evidence: ${evidence.join(", ") || "none recorded"}.`);
+
+  const summary =
+    role === "qa"
+      ? `Verify requirement change: ${issueKey}`
+      : role === "tech-lead" || role === "pm"
+        ? `Coordinate requirement change: ${issueKey}`
+        : `Implement requirement change: ${issueKey}`;
+  return { summary: summary.slice(0, MAX_SUMMARY), description: lines.join("\n").slice(0, MAX_DESCRIPTION) };
+}
+
+/** P1: one comment with the verified findings, never a hidden title. */
+export function contextBriefNote(input: {
+  issueKey: string;
+  checkedAt: string;
+  gaps: readonly GuidedGap[];
+}): string {
+  const lines = [`Context brief for ${input.issueKey.trim().toUpperCase()} (checked ${input.checkedAt}).`];
+  const gaps = input.gaps.slice(0, 10);
+  if (gaps.length === 0) {
+    lines.push("No confirmed finding was visible to this user.");
+  }
+  for (const gap of gaps) {
+    const where = gap.headingPath === undefined ? "" : ` [${sectionLabel(gap.headingPath)}]`;
+    lines.push(`- ${gap.ruleId}${where}: ${gap.explanation}`);
+    lines.push(`  Evidence: ${gap.evidenceIds.slice(0, 5).join(", ") || "none recorded"}.`);
+  }
+  lines.push("Readiness was not changed by this note.");
+  return lines.join("\n").slice(0, MAX_NOTE);
+}
+
 /** Evidence line for a note: ids are cited verbatim, never invented. */
 export function evidenceLine(evidenceIds: readonly string[]): string {
   const clean = evidenceIds.filter((id) => id.length > 0 && id.length <= 200).slice(0, 10);

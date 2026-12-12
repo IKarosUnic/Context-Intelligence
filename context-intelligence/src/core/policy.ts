@@ -114,6 +114,7 @@ export const ENTITY_TYPES = [
   "ci-section",
   "ci-dlq",
   "ci-remediation",
+  "ci-code",
 ] as const;
 
 export type EntityType = (typeof ENTITY_TYPES)[number];

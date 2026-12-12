@@ -9,6 +9,7 @@ import type Resolver from "@forge/resolver";
 import { sanitizeIssueKey } from "../shared/status";
 import { loadDiscovery, type DiscoveryResponse } from "../adapters/discoveryContext";
 import { applyRemediation, previewRemediation, type RemediationResult } from "../adapters/remediation";
+import { saveCodeIndex, type SaveCodeIndexResult } from "../adapters/codeIndex";
 import type { RemediationInput } from "../rovo/remediation";
 
 interface ActionRequest {
@@ -74,6 +75,13 @@ export function registerActions(resolver: Resolver): void {
         errorCode: "INTERNAL",
       };
     }
+  });
+
+  // P1: one compact code index per installation. The panel and Rovo read it.
+  resolver.define("saveCodeIndex", async (req: ActionRequest): Promise<SaveCodeIndexResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const raw = req.payload?.["index"];
+    return saveCodeIndex(cloudId, raw, new Date().toISOString());
   });
 
   resolver.define("previewRemediation", async (req: ActionRequest): Promise<RemediationResult> => {

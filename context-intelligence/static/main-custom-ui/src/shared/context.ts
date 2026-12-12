@@ -70,6 +70,36 @@ export type DescriptionStateView = "present" | "absent" | "unreadable";
 export type RelevanceLevelView = "CRITICAL" | "IMPORTANT" | "INFORMATIVE" | "ARCHIVED";
 export interface BriefView { id: string; rootSourceId: string; count: number; latestAt: string; relevance: RelevanceLevelView; items: Array<{gapId:string;ruleId:string;severity:string;at:string;evidenceIds:string[]}>; }
 export interface BlastView { totalScore: number; activeCount: number; truncated: boolean; affected: Array<{entityId:string;workItemKey:string|null;depth:number;score:number;path:Array<{fromId:string;toId:string;edgeType:string;evidenceSourceId:string;weight:number}>}>; }
+export interface CodeMatchView {
+  path: string;
+  score: number;
+  matchedTerms: string[];
+  symbols: string[];
+  description?: string;
+}
+
+export type ProfileViewView =
+  | {
+      kind: "startup-guide";
+      objective: string;
+      readFirst: Array<{ label: string; evidenceIds: string[] }>;
+      codeEntryPoints: Array<{ path: string; symbols: string[]; matchedTerms: string[] }>;
+      checklist: string[];
+    }
+  | {
+      kind: "compact";
+      normativeDiffs: Array<{ label: string; evidenceIds: string[] }>;
+      blockingDependencies: Array<{ label: string; evidenceIds: string[] }>;
+      temporalDrift: string[];
+    }
+  | {
+      kind: "coordination";
+      changedSources: Array<{ sourceId: string; affectedRoles: string[]; evidenceIds: string[] }>;
+      affectedRoles: string[];
+      withoutOwner: Array<{ label: string; evidenceIds: string[] }>;
+      note: string;
+    };
+
 export interface IssueContextView {
   issue: { key: string; summary: string | null; url: string; updatedAt: string } | null;
   assessment: AssessmentView | null;
@@ -88,6 +118,8 @@ export interface IssueContextView {
   blastRadius?: BlastView | null;
   temporalDrift?: unknown[];
   profile?: { activeRole?: string; familiarity?: string; density?: string; enabled?: boolean } | null;
+  profileView?: ProfileViewView | null;
+  codeMatches?: CodeMatchView[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -302,6 +334,120 @@ export function parseIssueContext(value: unknown): IssueContextView {
     blastRadius: (value["blastRadius"] as BlastView | null | undefined) ?? null,
     temporalDrift: Array.isArray(value["temporalDrift"]) ? value["temporalDrift"] : [],
     profile: (value["profile"] as IssueContextView["profile"]) ?? null,
+    profileView: parseProfileView(value["profileView"]),
+    codeMatches: Array.isArray(value["codeMatches"])
+      ? value["codeMatches"].filter(isRecord).map((item) => ({
+          path: String(item["path"] ?? ""),
+          score: typeof item["score"] === "number" ? item["score"] : 0,
+          matchedTerms: Array.isArray(item["matchedTerms"])
+            ? item["matchedTerms"].filter((term): term is string => typeof term === "string")
+            : [],
+          symbols: Array.isArray(item["symbols"])
+            ? item["symbols"].filter((term): term is string => typeof term === "string")
+            : [],
+          ...(typeof item["description"] === "string" ? { description: item["description"] } : {}),
+        })).filter((item) => item.path.length > 0)
+      : [],
+  };
+}
+
+function refList(value: unknown): Array<{ label: string; evidenceIds: string[] }> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(isRecord).map((item) => ({
+    label: String(item["label"] ?? ""),
+    evidenceIds: Array.isArray(item["evidenceIds"])
+      ? item["evidenceIds"].filter((id): id is string => typeof id === "string")
+      : [],
+  }));
+}
+
+/** P1: render only a known view shape; anything else is not shown. */
+export function parseProfileView(value: unknown): ProfileViewView | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  if (value["kind"] === "startup-guide") {
+    return {
+      kind: "startup-guide",
+      objective: String(value["objective"] ?? ""),
+      readFirst: refList(value["readFirst"]),
+      codeEntryPoints: Array.isArray(value["codeEntryPoints"])
+        ? value["codeEntryPoints"].filter(isRecord).map((item) => ({
+            path: String(item["path"] ?? ""),
+            symbols: Array.isArray(item["symbols"])
+              ? item["symbols"].filter((s): s is string => typeof s === "string")
+              : [],
+            matchedTerms: Array.isArray(item["matchedTerms"])
+              ? item["matchedTerms"].filter((s): s is string => typeof s === "string")
+              : [],
+          })).filter((item) => item.path.length > 0)
+        : [],
+      checklist: Array.isArray(value["checklist"])
+        ? value["checklist"].filter((item): item is string => typeof item === "string")
+        : [],
+    };
+  }
+  if (value["kind"] === "compact") {
+    return {
+      kind: "compact",
+      normativeDiffs: refList(value["normativeDiffs"]),
+      blockingDependencies: refList(value["blockingDependencies"]),
+      temporalDrift: Array.isArray(value["temporalDrift"])
+        ? value["temporalDrift"].filter((item): item is string => typeof item === "string")
+        : [],
+    };
+  }
+  if (value["kind"] === "coordination") {
+    return {
+      kind: "coordination",
+      changedSources: Array.isArray(value["changedSources"])
+        ? value["changedSources"].filter(isRecord).map((item) => ({
+            sourceId: String(item["sourceId"] ?? ""),
+            affectedRoles: Array.isArray(item["affectedRoles"])
+              ? item["affectedRoles"].filter((s): s is string => typeof s === "string")
+              : [],
+            evidenceIds: Array.isArray(item["evidenceIds"])
+              ? item["evidenceIds"].filter((s): s is string => typeof s === "string")
+              : [],
+          }))
+        : [],
+      affectedRoles: Array.isArray(value["affectedRoles"])
+        ? value["affectedRoles"].filter((s): s is string => typeof s === "string")
+        : [],
+      withoutOwner: refList(value["withoutOwner"]),
+      note: String(value["note"] ?? ""),
+    };
+  }
+  return null;
+}
+
+export async function saveHumanProfile(input: Record<string, unknown>): Promise<{ ok: boolean }> {
+  const result: unknown = await invoke("saveHumanProfile", input);
+  return { ok: isRecord(result) && result["ok"] === true };
+}
+
+export async function fetchHumanProfile(): Promise<{
+  activeRole?: string;
+  familiarity?: string;
+  density?: string;
+  enabled?: boolean;
+} | null> {
+  const result: unknown = await invoke("getHumanProfile", {});
+  return isRecord(result) ? (result as { activeRole?: string; familiarity?: string; density?: string; enabled?: boolean }) : null;
+}
+
+export async function saveCodeIndex(index: unknown): Promise<{ ok: boolean; modules?: number; dropped?: number; reason?: string }> {
+  const result: unknown = await invoke("saveCodeIndex", { index });
+  if (!isRecord(result)) {
+    return { ok: false };
+  }
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["modules"] === "number" ? { modules: result["modules"] } : {}),
+    ...(typeof result["dropped"] === "number" ? { dropped: result["dropped"] } : {}),
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
   };
 }
 

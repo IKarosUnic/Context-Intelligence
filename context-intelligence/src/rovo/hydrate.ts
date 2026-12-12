@@ -61,6 +61,8 @@ export function hydratedPayload(
         gaps: hydrated.gaps,
         verifiedEvidenceIds: [...hydrated.verifiedSourceIds],
         sections: briefSectionsFrom(hydrated),
+        profile: hydrated.profile ?? null,
+        codeMatches: hydrated.codeMatches ?? [],
       };
     case "analyze-blast-radius":
     case "get-blast-radius": {

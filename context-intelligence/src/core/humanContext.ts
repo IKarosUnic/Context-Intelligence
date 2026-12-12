@@ -56,6 +56,40 @@ export function coordinationRecommendations(changes: CoordinationSignal[], revie
   out.sort((a,b)=>(a.sourceId<b.sourceId?-1:1));
   return out;
 }
+/**
+ * P1: the practical shape of a profile view. Presentation only: it never
+ * changes readiness, and every item it holds was verified by the caller.
+ */
+export type ProfileView =
+  | {
+      kind: "startup-guide";
+      objective: string;
+      readFirst: Array<{ label: string; evidenceIds: string[] }>;
+      codeEntryPoints: Array<{ path: string; symbols: string[]; matchedTerms: string[] }>;
+      checklist: string[];
+    }
+  | {
+      kind: "compact";
+      normativeDiffs: Array<{ label: string; evidenceIds: string[] }>;
+      blockingDependencies: Array<{ label: string; evidenceIds: string[] }>;
+      temporalDrift: string[];
+    }
+  | {
+      kind: "coordination";
+      changedSources: Array<{ sourceId: string; affectedRoles: ActiveRole[]; evidenceIds: string[] }>;
+      affectedRoles: ActiveRole[];
+      withoutOwner: Array<{ label: string; evidenceIds: string[] }>;
+      note: string;
+    };
+
+/** Which practical view a profile gets. Factual scoring is unaffected. */
+export function profileTier(profile: HumanProfile | null): "onboarding" | "compact" | "coordination" | "plain" {
+  if (profile === null || !profile.enabled) return "plain";
+  if (profile.familiarity === "onboarding") return "onboarding";
+  if (profile.activeRole === "tech-lead" || profile.activeRole === "pm") return "coordination";
+  return "compact";
+}
+
 /** Profile orders items; it must be applied after factual scoring. */
 export function orderForRole<T extends { ruleId?: string; gapType?: string; severity?: string }>(items: T[], profile: HumanProfile | null): T[] {
   if (!profile || !profile.enabled) return [...items];

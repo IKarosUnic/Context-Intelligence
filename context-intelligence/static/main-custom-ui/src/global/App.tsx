@@ -2,6 +2,7 @@ import { useState } from "react";
 import { HealthCard } from "../shared/HealthCard";
 import { SandboxPanel } from "../shared/CausalPanel";
 import { RecoveryLine, RovoConsole } from "../shared/RovoConsole";
+import { CodeIndexPanel } from "../shared/CodeIndexPanel";
 
 const RANK = [
   { key: "AUTH-145", score: 1.72, drift: true, coord: "QA + Tech Lead review pending" },
@@ -21,6 +22,7 @@ export default function App() {
         <ul>{RANK.map(r=>(<li key={r.key} style={{ fontSize: 13, marginTop: 8 }}><strong>{r.key}</strong> � blast {r.score}{r.drift ? " � temporal drift" : ""} � coordination: {r.coord}</li>))}</ul>
       </section>
       <SandboxPanel />
+      <CodeIndexPanel />
       <RovoConsole />
     </main>
   );

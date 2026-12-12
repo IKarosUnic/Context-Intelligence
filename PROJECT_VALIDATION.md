@@ -1,50 +1,30 @@
 # PROJECT_VALIDATION.md — commands and results
 
-Keep local / fixture / live validation separate. Live = NOT VERIFIED.
+Run from `context-intelligence/`. Labels: Tested / Not verified.
 
-## Local (context-intelligence/)
-
-| Command | Result (12 Dec 2026, L5 block) |
-|---|---|
-| `npm test` | 261 tests, 261 pass, 0 fail |
-| `npm run typecheck` | exit 0 |
-| `npm run build:backend` | exit 0 |
-| `npm --prefix static/main-custom-ui run build` | exit 0 |
-| `forge lint --non-interactive` | No issues found (L6) |
-| `forge deploy -e development --approve MAJOR_VERSION_RULE` | Deployed version 4.0.0 |
-| `forge install --upgrade` (Jira + Confluence, one-atlas-xdza) | Both at version 4, Up-to-date |
-| manifest vs `@forge/manifest` 13.10.0 JSON schema | VALID before `app.rovo`; the old schema rejects that new field |
-| Live panel / Rovo / D4-D8 | NOT VERIFIED: no Atlassian session in the local browser |
-
-## L3 benchmark (local, `test/adversarial.test.ts`)
-
-| Case | Budget | Result |
-|---|---|---|
-| Blast radius, 500 nodes / 2,000 edges | < 2,000 ms, < 128 MiB heap | pass (see test output) |
-| Section diff, 200-block document | < 1,000 ms | pass |
-
-## Graphify (repo root, local only)
+## P1 block (12 Dec 2026, Freebuff/Buffy)
 
 | Command | Result |
-|---|---|
-| `graphify . --code-only --no-cluster` | 895 nodes, 2426 edges (code-only, no LLM) |
-| core → adapters/rovo/intelligence/@forge edges | 0 |
-| orphan nodes | 1 (`static/main-custom-ui/src/vite-env.d.ts`) |
-| `graphify query "readiness assessment gap detection panel"` | subgraph incl. Assessment, DetectionResult, runRules, panel tests |
-| `graphify explain "context-intelligence/src/core/types.ts::DetectionResult"` | node L202, contained by types.ts |
-| `graphify path processEvent DetectionResult` | 3 hops via eventPipeline.ts → types.ts |
+| --- | --- |
+| `npm run typecheck` | exit 0 |
+| `npm test` | 296 tests, 296 pass, 0 fail |
+| `npm run build:backend` | exit 0 |
+| `npm --prefix static/main-custom-ui run build` | exit 0 |
+| `forge lint --non-interactive` | 0 errors, 0 warnings, 1 approval (`MAJOR_VERSION_RULE`) |
+| `forge deploy -e development --approve MAJOR_VERSION_RULE` | v5.0.0 deployed |
+| `forge install --upgrade -p Jira -s one-atlas-xdza.atlassian.net -e development` | upgrade complete |
+| `forge install --upgrade -p Confluence -s one-atlas-xdza.atlassian.net -e development` | upgrade complete |
 
-Equivalent form note: the documented CLI is `graphify extract . --code-only
---no-cluster`; the bare form used here also worked (0.9.85). Prefer the
-documented `extract` form in new instructions.
+## Not verified (live browser)
 
-## Forge (read-only, this terminal)
+- The issue panel, the role views, the two confirmation buttons, the code
+  index save, Rovo `Context Intelligence` agent and the `rovo:mcp` server
+  were not clicked through in a browser in this session.
+- `create-guided-subtask`, `publish-context-brief`, `link-discovered-source`:
+  request payloads are built and tested locally; no live write was sent.
+- Real Jira/Confluence payloads for D4/D5/D8 remain not verified.
 
-`forge whoami` / `forge install list` / `forge deploy list --environment
-development` → all fail: "Not logged in". Run from `context-intelligence/`
-with the owner's authenticated session. No deploy/install was attempted.
+## Graphify
 
-## After code changes
-
-`graphify update .` (AST-only, no API cost) keeps the graph current.
-Regenerate fully only when extraction scope changes.
+`graphify-out/graph.json` was not regenerated in this block. Regenerate after
+review with `graphify . --code-only --no-cluster`.

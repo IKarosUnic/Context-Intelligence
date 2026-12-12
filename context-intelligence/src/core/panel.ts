@@ -12,7 +12,8 @@
 import { assessFrom, evidenceFromRecord, hasUsefulContent } from "./rules";
 import type { DescriptionState } from "./ingest";
 import type { ContextBrief } from "./relevance";
-import type { HumanProfile } from "./humanContext";
+import type { HumanProfile, ProfileView } from "./humanContext";
+import type { CodeMatch } from "./codeContext";
 import type { BlastRadius } from "./propagation";
 import type { LinkLiteralTelemetry } from "./linkLabels";
 import type { ReasonCode } from "./authz";
@@ -66,6 +67,10 @@ export interface IssueContextResponse {
   blastRadius?: BlastRadius | null;
   temporalDrift?: unknown[];
   profile?: HumanProfile | null;
+  /** P1: the practical view for the active profile. */
+  profileView?: ProfileView | null;
+  /** P1: indexed code modules that match this issue, never an invented path. */
+  codeMatches?: CodeMatch[];
   linkTelemetry?: LinkLiteralTelemetry[];
   evidenceVerifiedMode?: "asUser";
 }
@@ -92,6 +97,8 @@ export interface BuildIssueContextInput {
   blastRadius?: BlastRadius | null;
   temporalDrift?: unknown[];
   profile?: HumanProfile | null;
+  profileView?: ProfileView | null;
+  codeMatches?: CodeMatch[];
   linkTelemetry?: LinkLiteralTelemetry[];
   /** True when this request carried the `ci:needs-spec` label. */
   needsSpec?: boolean;
@@ -121,6 +128,8 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
       blastRadius: input.blastRadius ?? null,
       temporalDrift: input.temporalDrift ?? [],
       profile: input.profile ?? null,
+      profileView: input.profileView ?? null,
+      codeMatches: input.codeMatches ?? [],
       linkTelemetry: input.linkTelemetry ?? [],
       evidenceVerifiedMode: "asUser",
       ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
@@ -240,6 +249,8 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     blastRadius: input.blastRadius ?? null,
     temporalDrift: input.temporalDrift ?? [],
     profile: input.profile ?? null,
+    profileView: input.profileView ?? null,
+    codeMatches: input.codeMatches ?? [],
     linkTelemetry: input.linkTelemetry ?? [],
     evidenceVerifiedMode: "asUser",
     ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HumanBar, CausalTracer, BriefGroups, SandboxPanel } from "./CausalPanel";
+import { HumanBar, CausalTracer, BriefGroups } from "./CausalPanel";
 import { DiscoveryPanel } from "./DiscoveryPanel";
+import { ProfileGuide } from "./ProfileGuide";
 import {
   currentIssueKey,
+  fetchHumanProfile,
   fetchIssueContext,
   fetchRecoveryStatus,
+  saveHumanProfile,
   type GapView,
   type IssueContextView,
   type RecoveryStatusView,
@@ -107,6 +110,42 @@ export function ContextPanel() {
 
   const checkAgain = useCallback(() => setReloadKey((value) => value + 1), []);
 
+  useEffect(() => {
+    let cancelled = false;
+    fetchHumanProfile()
+      .then((profile) => {
+        if (!cancelled && profile !== null) {
+          if (typeof profile.activeRole === "string") setRole(profile.activeRole);
+          if (typeof profile.familiarity === "string") setFam(profile.familiarity);
+          if (typeof profile.density === "string") setDensity(profile.density);
+          if (typeof profile.enabled === "boolean") setProfileOn(profile.enabled);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const changeProfile = useCallback(
+    (next: { role?: string; fam?: string; density?: string; enabled?: boolean }) => {
+      const value = {
+        activeRole: next.role ?? role,
+        familiarity: next.fam ?? fam,
+        density: next.density ?? density,
+        enabled: next.enabled ?? profileOn,
+      };
+      if (next.role !== undefined) setRole(next.role);
+      if (next.fam !== undefined) setFam(next.fam);
+      if (next.density !== undefined) setDensity(next.density);
+      if (next.enabled !== undefined) setProfileOn(next.enabled);
+      saveHumanProfile(value)
+        .then(() => checkAgain())
+        .catch(() => undefined);
+    },
+    [role, fam, density, profileOn, checkAgain],
+  );
+
   return (
     <main style={styles.page}>
       <h1 style={styles.h1}>Context Intelligence</h1>
@@ -128,6 +167,16 @@ export function ContextPanel() {
 
       {!loading && data && (
         <>
+          <HumanBar
+            role={role}
+            setRole={(value) => changeProfile({ role: value })}
+            fam={fam}
+            setFam={(value) => changeProfile({ fam: value })}
+            density={density}
+            setDensity={(value) => changeProfile({ density: value })}
+            enabled={profileOn}
+            setEnabled={(value) => changeProfile({ enabled: value })}
+          />
           <section style={styles.card} aria-label="Readiness">
             <strong style={styles.stateLabel}>
               {data.assessment === null
@@ -204,6 +253,7 @@ export function ContextPanel() {
           {data.descriptionState && data.descriptionState !== "present" && (<p style={styles.warn}>Description {data.descriptionState}: not enough evidence � result is unknown, no defect is invented.</p>)}
           {Array.isArray(data.temporalDrift) && data.temporalDrift.length>0 && (<p style={styles.warn}>Temporal drift: {data.temporalDrift.length} linked page(s) changed after work started. See evidence below.</p>)}
           <BriefGroups briefs={data.briefs ?? []} gapsById={new Map(data.gaps.map(g=>[g.id,g]))} />
+          <ProfileGuide data={data} onDone={checkAgain} />
           {data.gaps.map((gap) => (
             <section key={gap.id} style={styles.card} aria-label={`Gap ${gap.ruleId}`}>
               <strong style={{ color: SEVERITY_COLOUR[gap.severity], fontSize: 14 }}>

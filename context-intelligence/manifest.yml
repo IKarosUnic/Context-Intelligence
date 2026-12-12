@@ -164,10 +164,10 @@ modules:
         outputType: OBJECT
         outputDomain: content
 
-    - key: create-remediation-subtask
+    - key: create-guided-subtask
       function: ci-rovo-action
-      name: Create remediation subtask
-      description: Creates one subtask with the verification criteria. Needs explicit user approval and an operation key.
+      name: Create guided subtask
+      description: Creates one subtask adapted to the role, with the blocks to read first. Needs explicit user approval and an operation key.
       actionVerb: CREATE
       inputs:
         issueId:
@@ -189,6 +189,10 @@ modules:
         description:
           title: Description
           description: Verification criteria, at most 4000 characters.
+          type: string
+        role:
+          title: Role
+          description: developer, qa, tech-lead or pm. The draft adapts to it.
           type: string
       outputs:
         subtask:
@@ -238,10 +242,10 @@ modules:
         entityName: link
         outputType: OBJECT
         outputDomain: context
-    - key: post-context-impact-note
+    - key: publish-context-brief
       function: ci-rovo-action
-      name: Post context impact note
-      description: Posts one structured comment with verified evidence ids. Needs explicit user approval and an operation key.
+      name: Publish context brief
+      description: Posts one structured comment with the gaps, drift risks and verified evidence ids. Needs explicit user approval and an operation key.
       actionVerb: CREATE
       inputs:
         issueId:
@@ -289,9 +293,9 @@ modules:
         - analyze-blast-radius
         - detect-temporal-drift
         - explain-section-diff
-        - create-remediation-subtask
+        - create-guided-subtask
+        - publish-context-brief
         - link-discovered-source
-        - post-context-impact-note
   rovo:mcp:
     - key: ci-mcp-server
       name: Context Intelligence
@@ -300,9 +304,9 @@ modules:
         - analyze-blast-radius
         - detect-temporal-drift
         - explain-section-diff
-        - create-remediation-subtask
+        - create-guided-subtask
+        - publish-context-brief
         - link-discovered-source
-        - post-context-impact-note
 
 resources:
   - key: main-custom-ui

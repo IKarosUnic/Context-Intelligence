@@ -1,6 +1,6 @@
 # PROJECT_STATE.md — Context Intelligence
 
-Last verified: 11 December 2026 (Freebuff session, local machine).
+Last verified: 12 December 2026 (Freebuff P1 session, local machine + Forge).
 Labels: Observed / Inferred / Implemented / Tested / Not verified.
 Phase 0 executed 11 Dec 2026: see PHASE_0_* reports. Live payloads still
 Not verified — this terminal has no Forge login; owner capture pending
@@ -103,6 +103,31 @@ Not verified — this terminal has no Forge login; owner capture pending
 - Live browser checks: NOT VERIFIED. The local browser has no Atlassian
   session (`id.atlassian.com/login`). Rovo/MCP activation, the issue panel
   and the real D4/D8 link literals need an owner login.
+
+## Implemented + Tested (P1 block, 12 Dec 2026)
+
+- `src/core/codeContext.ts`: compact module/symbol index (or Graphify graph)
+  with strict path validation and deterministic term/path matching. Only
+  indexed paths are returned. `src/adapters/codeIndex.ts` stores one index
+  per installation; `saveCodeIndex` resolver; paste panel on the global page.
+- `loadIssueContextDetailed` now loads the index, matches the issue title,
+  description, gap explanations and changed section headings, and returns
+  `codeMatches` plus the calling user's profile.
+- Practical profile views in `intelligence/adapter.ts` (`buildProfileView`):
+  onboarding -> startup guide (goal, read-first blocks, code entry points,
+  checklist); developer/specialist -> compact (normative diffs, blocking
+  dependencies, temporal drift); tech-lead/PM -> coordination (changed
+  sources, affected roles, findings without an owner). Readiness is not
+  changed by any view.
+- Rovo/MCP brief payload now carries the profile and code matches, so external
+  agents get the same adaptive brief as the panel.
+- Manifest actions renamed to `create-guided-subtask` and
+  `publish-context-brief` (old keys still accepted). Both can derive their
+  text from the same live `asUser` hydration, always after `approved: true`.
+- Issue panel: perspective bar saves the profile, profile view renders, and
+  both write actions show the exact payload before the user confirms.
+- `forge deploy`: v5.0.0 in `development`; Jira and Confluence installs
+  upgraded on `one-atlas-xdza.atlassian.net`.
 
 ## Not verified (real Atlassian)
 

@@ -97,7 +97,7 @@ test("a Jira event ingests the issue, builds edges and writes one signal", async
   const signal = await repos.signals.get(result.signalId!);
   assert.equal(signal?.status, "processed");
   assert.equal(signal?.attempts, 1);
-  assert.match(signal?.idempotencyKey ?? "", /^jira:PROJ-42:[0-9a-f]{64}:avi:jira:updated:issue$/);
+  assert.match(signal?.idempotencyKey ?? "", /^jira:PROJ-42:[0-9a-f]{64}$/);
   assert.equal(rowKeys(backend, "ci-audit:").length, 1);
 });
 

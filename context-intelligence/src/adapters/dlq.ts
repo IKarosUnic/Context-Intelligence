@@ -191,22 +191,27 @@ export function createDlq(options: DlqOptions): Dlq {
           result.resolved += 1;
           continue;
         }
-        const attempts = entry.attempts + 1;
-        const exhausted = attempts >= POLICY_V1.deadLetterMaxAttempts;
-        const nextAttemptAt = new Date(
-          Date.parse(now) + retryDelayMs(attempts, random),
-        ).toISOString();
-        await store.updateWithRetry<DeadLetterEntry>("ci-dlq", entry.id, (current) => {
-          const base = current ?? entry;
-          return {
-            ...base,
-            attempts,
-            lastFailedAt: now,
-            nextAttemptAt,
-            status: exhausted ? "exhausted" : "pending",
-          };
-        });
-        if (exhausted) {
+        // Count the attempt on the row we read inside the lock, not on the
+        // snapshot from `listDue`: a parallel enqueue must not be overwritten.
+        const updated = await store.updateWithRetry<DeadLetterEntry>(
+          "ci-dlq",
+          entry.id,
+          (current) => {
+            const base = current ?? entry;
+            const attempts = base.attempts + 1;
+            const exhausted = attempts >= POLICY_V1.deadLetterMaxAttempts;
+            return {
+              ...base,
+              attempts,
+              lastFailedAt: now,
+              nextAttemptAt: new Date(
+                Date.parse(now) + retryDelayMs(attempts, random),
+              ).toISOString(),
+              status: exhausted ? "exhausted" : "pending",
+            };
+          },
+        );
+        if (updated.value?.status === "exhausted") {
           result.exhausted += 1;
         } else {
           result.failed += 1;

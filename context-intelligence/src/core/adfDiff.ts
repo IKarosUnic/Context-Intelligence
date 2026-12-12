@@ -602,15 +602,3 @@ export function verifiedBlockKeys(
   }
   return keys;
 }
-
-/** Blocks of one section whose heading path matches, in document order. */
-export function blocksUnder(
-  document: SectionDocument,
-  headingPath: string[],
-): SectionBlock[] {
-  const target = headingPath.join("\u0000");
-  const section = document.sections.find(
-    (item) => item.headingPath.join("\u0000") === target,
-  );
-  return section?.blocks ?? [];
-}

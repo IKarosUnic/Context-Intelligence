@@ -103,8 +103,23 @@ export const VERSIONED_TYPES: ReadonlySet<EntityType> = new Set<EntityType>([
   "ci-dlq",
 ]);
 
+const UTF8_ENCODER = new TextEncoder();
+
+/**
+ * Exact UTF-8 byte length of a string.
+ * `Buffer.byteLength` when the runtime has it, `TextEncoder` otherwise. Never
+ * `String.length`: a code unit is not a byte.
+ */
+export function utf8Bytes(text: string): number {
+  if (typeof Buffer !== "undefined" && typeof Buffer.byteLength === "function") {
+    return Buffer.byteLength(text, "utf8");
+  }
+  return UTF8_ENCODER.encode(text).length;
+}
+
+/** Exact UTF-8 byte length of the serialized value, as the platform stores it. */
 export function byteSize(value: unknown): number {
-  return new TextEncoder().encode(JSON.stringify(value)).length;
+  return utf8Bytes(JSON.stringify(value));
 }
 
 export function objectDepth(value: unknown, depth = 0): number {
@@ -193,11 +208,6 @@ function assertStorableRow(value: unknown, shardable: boolean): void {
 export interface VersionMeta {
   rev: number;
   etag: string;
-}
-
-export interface EntityList {
-  rows: Array<{ key: string; value: unknown }>;
-  truncated: boolean;
 }
 
 export interface UpdateResult<T> {
@@ -319,8 +329,17 @@ function partKeyOf(fullKey: string, index: number): string {
 }
 
 /**
+ * Escaped UTF-8 size one code point adds to a JSON string body.
+ * JSON.stringify escapes quotes, control characters and lone surrogates, so the
+ * serialized form can be several times larger than the code point itself.
+ */
+export function escapedCharBytes(char: string): number {
+  return utf8Bytes(JSON.stringify(char)) - 2;
+}
+
+/**
  * Split a JSON string into chunks that each fit `maxBytes` of UTF-8.
- * One pass: the running byte count is accumulated per code point.
+ * Exact: the running size is the escaped UTF-8 size, not `String.length`.
  */
 export function splitIntoChunks(input: string, maxBytes: number): string[] {
   if (maxBytes <= 0) {
@@ -330,7 +349,7 @@ export function splitIntoChunks(input: string, maxBytes: number): string[] {
   let current = "";
   let bytes = 0;
   for (const char of input) {
-    const charBytes = byteSize(char) - 2; // JSON string quotes
+    const charBytes = escapedCharBytes(char);
     if (bytes + charBytes > maxBytes && current.length > 0) {
       chunks.push(current);
       current = "";
@@ -341,6 +360,75 @@ export function splitIntoChunks(input: string, maxBytes: number): string[] {
   }
   if (current.length > 0) {
     chunks.push(current);
+  }
+  return chunks;
+}
+
+/** Exact serialized byte size of one shard chunk row. */
+export function chunkRowBytes(
+  cloudId: string,
+  fullKey: string,
+  index: number,
+  data: string,
+): number {
+  return byteSize({
+    cloudId,
+    [META_SHARD_PART]: true,
+    [META_PART_OF]: fullKey,
+    [META_PART_INDEX]: index,
+    data,
+  });
+}
+
+/**
+ * Split a serialized row body into chunk payloads whose **whole row** fits
+ * `maxRowBytes` of UTF-8, overhead included.
+ *
+ * The budget is the row size, not the payload size: the key, the cloud id, the
+ * metadata and JSON escaping all count. A multibyte or escape-heavy body can
+ * therefore never produce a chunk row above the platform limit.
+ */
+export function splitIntoChunkRows(
+  input: string,
+  options: { cloudId: string; fullKey: string; maxRowBytes: number },
+): string[] {
+  const { cloudId, fullKey, maxRowBytes } = options;
+  if (maxRowBytes <= 0) {
+    throw new StoreError("VALUE_TOO_LARGE", "chunk size must be positive");
+  }
+  // Worst-case overhead: a three-digit part index.
+  const overhead = chunkRowBytes(cloudId, fullKey, 999, "");
+  const budget = maxRowBytes - overhead;
+  if (budget < 64) {
+    throw new StoreError("VALUE_TOO_LARGE", "row overhead leaves no room for a chunk");
+  }
+
+  const chunks: string[] = [];
+  let current = "";
+  let bytes = 0;
+  for (const char of input) {
+    const charBytes = escapedCharBytes(char);
+    if (bytes + charBytes > budget && current.length > 0) {
+      chunks.push(current);
+      current = "";
+      bytes = 0;
+    }
+    current += char;
+    bytes += charBytes;
+  }
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+
+  // Exact final check: measure every real row, with its real index.
+  for (let index = 0; index < chunks.length; index += 1) {
+    const rowBytes = chunkRowBytes(cloudId, fullKey, index, chunks[index] as string);
+    if (rowBytes > maxRowBytes) {
+      throw new StoreError(
+        "VALUE_TOO_LARGE",
+        `shard chunk ${index} is ${rowBytes} bytes; limit is ${maxRowBytes}`,
+      );
+    }
   }
   return chunks;
 }
@@ -444,7 +532,11 @@ export function createEntityStore(options: StoreOptions): EntityStore {
     }
 
     const json = JSON.stringify(body);
-    const chunks = splitIntoChunks(json, POLICY_V1.shardChunkBytes);
+    const chunks = splitIntoChunkRows(json, {
+      cloudId,
+      fullKey,
+      maxRowBytes: POLICY_V1.shardChunkBytes,
+    });
     if (chunks.length > POLICY_V1.maxShardParts) {
       throw new StoreError(
         "VALUE_TOO_LARGE",

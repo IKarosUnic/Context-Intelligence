@@ -138,5 +138,4 @@ export function extractRequirementsTool(input: ExtractionRequest): StructuredExt
   });
 }
 
-export interface RovoActionDeps { brief: (input: BriefInput) => ReturnType<typeof getIssueContextBrief>; }
 export const rovoHandlers = { getIssueContextBrief, analyzeBlastRadius, getBlastRadius, detectTemporalDrift, simulateWhatIfImpact, explainContextGaps, explainSectionDiff } as const;

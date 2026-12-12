@@ -41,6 +41,13 @@ import {
 } from "../core/propagation";
 import { POLICY_V1 } from "../core/policy";
 import { sha256Hex } from "../core/sha256";
+import {
+  diffSectionDocuments,
+  sectionDocumentId,
+  sectionsFromXhtml,
+  type StoredSectionDocument,
+} from "../core/adfDiff";
+import { requirementChangeGap } from "../core/rules";
 import { appendAudit, buildAuditRecord } from "../core/audit";
 import type { Clock, IdFactory } from "../core/hooks";
 import type { ReadOutcome } from "../core/authz";
@@ -169,6 +176,79 @@ function deletedRecord(
   };
 }
 
+/** Storage-format body of a Confluence page payload, or null when absent. */
+function storageBodyOf(body: unknown): string | null {
+  if (body === null || typeof body !== "object") {
+    return null;
+  }
+  const container = (body as { body?: unknown }).body;
+  if (container === null || typeof container !== "object") {
+    return null;
+  }
+  const storage = (container as { storage?: unknown }).storage;
+  if (storage === null || typeof storage !== "object") {
+    return null;
+  }
+  const value = (storage as { value?: unknown }).value;
+  return typeof value === "string" ? value : null;
+}
+
+/**
+ * L5: structural section diff for a changed page.
+ *
+ * The tree of the new body is stored, the previous tree is read, and only a
+ * real content change is diffed. A `requirementChanged` section becomes a gap
+ * for every work item the propagation reached, with block-hash evidence.
+ * The first read stores the tree and produces no gap: nothing was compared yet.
+ */
+async function refreshPageSections(
+  deps: PipelineDeps,
+  page: SourceRecord,
+  body: string | null,
+  workItems: ReadonlyMap<string, SourceRecord>,
+): Promise<ContextGap[]> {
+  if (page.kind !== "confluencePage" || page.deleted || page.bodyState !== "present") {
+    return [];
+  }
+  if (body === null) {
+    return [];
+  }
+  const next = sectionsFromXhtml(body);
+  if (next.sections.length === 0) {
+    return [];
+  }
+  const previous = await deps.repos.sections.get(page.id);
+  const stored: StoredSectionDocument = {
+    id: sectionDocumentId(page.id),
+    cloudId: deps.cloudId,
+    sourceId: page.id,
+    contentHash: page.contentHash,
+    sections: next.sections,
+    truncated: next.truncated,
+    builtAt: deps.now,
+  };
+  await deps.repos.sections.save(stored);
+
+  if (previous === null || previous.contentHash === page.contentHash) {
+    return [];
+  }
+  const diff = diffSectionDocuments(
+    { sections: previous.sections, truncated: previous.truncated },
+    next,
+    page.id,
+  );
+  const gaps: ContextGap[] = [];
+  for (const workItem of workItems.values()) {
+    for (const change of diff.changes) {
+      const gap = requirementChangeGap(workItem, change, deps.now);
+      if (gap !== null) {
+        gaps.push(gap);
+      }
+    }
+  }
+  return gaps;
+}
+
 /** Queue one failed event for retry. Best effort: the signal row is the record. */
 async function enqueueDeadLetter(
   deps: PipelineDeps,
@@ -198,22 +278,25 @@ async function saveFailureSignal(
   input: { sourceRef: string; sourceId: string; signalType: Signal["signalType"] },
   reason: string,
 ): Promise<number> {
-  const previous = await deps.repos.signals.get(signalId);
-  const attempts = (previous?.attempts ?? 0) + 1;
-  const signal: Signal = {
-    id: signalId,
-    cloudId: deps.cloudId,
-    idempotencyKey: previous?.idempotencyKey ?? `${deps.cloudId}:${input.sourceRef}:${reason}`,
-    sourceId: input.sourceId,
-    signalType: input.signalType,
-    payloadSummary: `event:${input.signalType}`,
-    receivedAt: previous?.receivedAt ?? deps.now,
-    status: attempts >= POLICY_V1.deadLetterMaxAttempts ? "failedDeadLetter" : "pending",
-    attempts,
-    lastErrorCode: reason,
-  };
-  await deps.repos.signals.save(signal);
-  return attempts;
+  // L5: the attempt counter moves under the store lock. Two deliveries that
+  // fail together must count two attempts, not overwrite each other with one.
+  const result = await deps.store.updateWithRetry<Signal>("ci-signal", signalId, (current) => {
+    const attempts = (current?.attempts ?? 0) + 1;
+    return {
+      id: signalId,
+      cloudId: deps.cloudId,
+      idempotencyKey:
+        current?.idempotencyKey ?? `${deps.cloudId}:${input.sourceRef}:${reason}`,
+      sourceId: input.sourceId,
+      signalType: input.signalType,
+      payloadSummary: `event:${input.signalType}`,
+      receivedAt: current?.receivedAt ?? deps.now,
+      status: attempts >= POLICY_V1.deadLetterMaxAttempts ? "failedDeadLetter" : "pending",
+      attempts,
+      lastErrorCode: reason,
+    };
+  });
+  return result.value?.attempts ?? 1;
 }
 
 /**
@@ -259,12 +342,16 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
   }
   const event = parsed.event;
   const base = { eventType: event.eventType, sourceId: event.sourceId };
+  /** L5: the content signal inserted by this attempt, if any. */
+  let reservedSignalId: string | null = null;
 
   try {
     const previous = await deps.repos.sources.get(event.sourceRef);
     let record: SourceRecord;
     let links: IssueIngest["links"] = [];
     let pageRefs: IssueIngest["pageRefs"] = [];
+    /** Storage-format body of a Confluence page read in this invocation. */
+    let pageBody: string | null = null;
 
     if (event.deleted) {
       // Only a Jira issue delete event sets this flag.
@@ -305,6 +392,7 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
           return outcome({ ...base, status: "rejected", reason: "INVALID_PAYLOAD" });
         }
         record = ingest.record;
+        pageBody = storageBodyOf(read.body);
       }
     }
 
@@ -328,8 +416,20 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
     };
     const inserted = await deps.repos.signals.putIfAbsent(signal);
     if (!inserted) {
-      return outcome({ ...base, status: "duplicate", signalId });
+      // L5: a row left by a failed attempt is unfinished work, not a replay.
+      // A processed row (or a row still in flight) is a duplicate; only a row
+      // that this pipeline marked with an error code is resumed, under the
+      // same signal id, so no impact, gap or audit row is minted twice.
+      const existing = await deps.repos.signals.get(signalId);
+      const resumable =
+        existing !== null &&
+        existing.status !== "processed" &&
+        existing.lastErrorCode !== undefined;
+      if (!resumable) {
+        return outcome({ ...base, status: "duplicate", signalId });
+      }
     }
+    reservedSignalId = signalId;
 
     const savedSource = await deps.repos.sources.save(record);
     record = savedSource.record;
@@ -399,7 +499,11 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
       now: deps.now,
     });
 
+    const sectionGaps = await refreshPageSections(deps, record, pageBody, workItems);
     for (const gap of plan.gapsToSave) {
+      await deps.repos.gaps.save(gap);
+    }
+    for (const gap of sectionGaps) {
       await deps.repos.gaps.save(gap);
     }
     for (const item of plan.gapsToResolve) {
@@ -408,6 +512,9 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
 
     const report: ImpactReport = {
       ...plan.report,
+      // L5: the stored report must count the section gaps too, or it claims
+      // fewer gaps than the rows it is paired with.
+      gapsCreated: plan.report.gapsCreated + sectionGaps.length,
       truncated: plan.report.truncated || edgeScan.truncated,
     };
     // One report per signal, written once even when two invocations race.
@@ -444,13 +551,31 @@ export async function processEvent(rawEvent: unknown, deps: PipelineDeps): Promi
       status: "processed",
       signalId,
       impactId: report.id,
-      gapsCreated: plan.gapsToSave.length,
+      gapsCreated: plan.gapsToSave.length + sectionGaps.length,
       gapsResolved: plan.gapsToResolve.length,
       attempts: 1,
     });
   } catch (error) {
     // Partial failure: record a coded attempt, write no impact, claim nothing.
     const code = error instanceof Error && error.name === "StoreError" ? "STORAGE_UNAVAILABLE" : "INTERNAL";
+    if (reservedSignalId !== null) {
+      // Mark the reserved content signal so the DLQ retry resumes it. A row
+      // that already reached `processed` stays processed: only the audit write
+      // can fail after that point, and the work itself is done.
+      await deps.store
+        .updateWithRetry<Signal>("ci-signal", reservedSignalId, (current) => {
+          if (current === undefined || current.status === "processed") {
+            return null;
+          }
+          return {
+            ...current,
+            status: "pending",
+            attempts: current.attempts + 1,
+            lastErrorCode: code,
+          };
+        })
+        .catch(() => undefined);
+    }
     const signalId = signalIdFor(`${event.product}:${event.sourceId}:error:${event.eventType}`);
     const attempts = await saveFailureSignal(
       deps,

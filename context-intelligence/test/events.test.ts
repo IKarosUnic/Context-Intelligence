@@ -115,14 +115,22 @@ test("an oversized payload is refused before parsing", () => {
   assert.equal(isPayloadWithinLimit(jiraIssueEvent), true);
 });
 
-test("the same content and event give the same signal id", () => {
+test("the same content gives the same signal id, whatever the event name", () => {
   const key = idempotencyKeyFor({
     product: "confluence",
     sourceId: "12345",
     contentHash: "a".repeat(64),
     eventType: "avi:confluence:updated:page",
   });
-  assert.equal(key, `confluence:12345:${"a".repeat(64)}:avi:confluence:updated:page`);
+  assert.equal(key, `confluence:12345:${"a".repeat(64)}`);
+  // L5: `created` after `updated` for one content state is the same signal.
+  const created = idempotencyKeyFor({
+    product: "confluence",
+    sourceId: "12345",
+    contentHash: "a".repeat(64),
+    eventType: "avi:confluence:created:page",
+  });
+  assert.equal(key, created);
   assert.equal(signalIdFor(key), signalIdFor(key));
   const other = idempotencyKeyFor({
     product: "confluence",

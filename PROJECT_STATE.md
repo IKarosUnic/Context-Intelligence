@@ -46,12 +46,33 @@ Not verified — this terminal has no Forge login; owner capture pending
   and `scheduledTrigger` (hourly). Every action is `actionVerb: GET` and the
   handler requires an `asUser` read before it runs a tool.
 - Validated against the local `@forge/manifest` 13.10.0 JSON schema: VALID.
-  `graphify-out/graph.json` regenerated (1746 nodes, 3306 edges); core has
-  zero edges to `adapters`, `rovo` or `intelligence`.
+  `graphify-out/graph.json` regenerated (880 nodes, 2384 edges); core has
+  zero edges to `adapters`, `rovo`, `intelligence` or `@forge/*`. One orphan
+  node: the Vite `vite-env.d.ts` declaration (expected).
 
-## Tested (re-run 11 Dec 2026, this session)
+## Implemented + Tested (L5 block, 12 Dec 2026)
 
-- `npm test`: 246 tests, 246 pass, 0 fail.
+- Exact UTF-8 byte measurement for sharding (`Buffer.byteLength` /
+  `TextEncoder`), with a per-row budget that includes the serialized
+  overhead; every chunk is verified before it is written.
+- Content-only idempotency: `product:sourceId:contentHash`. A `created` and
+  an `updated` event for the same content converge to one signal, one impact
+  and one audit row.
+- DLQ retry resumes the reserved content signal instead of treating it as a
+  duplicate, so a KVS failure after the signal insert still completes the
+  work once. The stored impact report now counts section gaps.
+- `test/fuzz.test.ts`: seeded PRNG (mulberry32), 260 scenarios across graph
+  chaos, temporal drift, hostile ADF/XHTML, multibyte sharding, tenant
+  isolation, evidence suppression, profile briefs and determinism.
+- `test/e2ePipeline.test.ts`: ingest, KVS failure, DLQ sweep, section diff,
+  multi-hop propagation, temporal drift, four profile briefs and Rovo/MCP
+  as an allowed and a revoked user.
+- Dead code removed: `EntityList`, `RovoActionDeps`, `blocksUnder`,
+  `SWEEP_INTERVAL`, `SWEEP_BOUNDS`.
+
+## Tested (re-run 12 Dec 2026, this session)
+
+- `npm test`: 257 tests, 257 pass, 0 fail.
 - `npm run typecheck`: exit 0.
 - `npm run build:backend`: exit 0.
 - `npm --prefix static/main-custom-ui run build`: exit 0.

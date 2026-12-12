@@ -189,16 +189,22 @@ export function isPayloadWithinLimit(raw: unknown): boolean {
 }
 
 /**
- * `{product}:{sourceId}:{contentHash}:{eventType}`.
- * A replay of the same content for the same event type gives the same key.
+ * `{product}:{sourceId}:{contentHash}`.
+ *
+ * L5: the key covers the content state, not the event name. A `created` that
+ * arrives after an `updated` for the same content, a delayed copy, or a retry
+ * from the dead-letter queue all describe one state and give one signal, one
+ * impact report and one audit row. The event name stays on the signal row as
+ * history; it does not create a second state.
  */
 export function idempotencyKeyFor(input: {
   product: Product;
   sourceId: string;
   contentHash: string;
-  eventType: TriggerEventType;
+  /** Kept in the signature for callers; not part of the key. */
+  eventType?: TriggerEventType;
 }): string {
-  return `${input.product}:${input.sourceId}:${input.contentHash}:${input.eventType}`;
+  return `${input.product}:${input.sourceId}:${input.contentHash}`;
 }
 
 /** Stable, key-safe signal id. Short enough for the 500-char key limit. */

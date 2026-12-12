@@ -10,6 +10,7 @@
  */
 
 import { POLICY_V1 } from "../core/policy";
+import { CONFLUENCE_EVENT_TYPES, JIRA_EVENT_TYPES } from "../core/events";
 import { createDlq, type DeadLetterEntry, type Dlq, type SweepResult } from "./dlq";
 import { runRetention, type RetentionResult } from "./retention";
 import type { Repositories } from "./repositories";
@@ -73,17 +74,32 @@ export async function runScheduledSweep(
   };
 }
 
-/** Synthetic re-read event for one dead-letter entry. Payload supplies an id only. */
+/**
+ * Re-read event for one dead-letter entry. The payload supplies an id only; the
+ * pipeline reads the source again as the app.
+ *
+ * The original event name is kept when it is still a read event, so a retry
+ * produces the same signal id as the attempt that failed (no second impact and
+ * no second audit row). A delete event is replayed as an update: a deleted
+ * source cannot be read, and replaying the delete would mint a new hash each
+ * time.
+ */
 export function reprocessEventFor(entry: DeadLetterEntry, cloudId: string): unknown {
+  const jiraTypes = new Set<string>(JIRA_EVENT_TYPES);
+  const confluenceTypes = new Set<string>(CONFLUENCE_EVENT_TYPES);
+  const isReadEvent =
+    (entry.product === "jira" && jiraTypes.has(entry.eventType) && !entry.eventType.endsWith(":deleted:issue")) ||
+    (entry.product === "confluence" && confluenceTypes.has(entry.eventType));
+
   if (entry.product === "jira") {
     return {
-      eventType: "avi:jira:updated:issue",
+      eventType: isReadEvent ? entry.eventType : "avi:jira:updated:issue",
       cloudId,
       issue: { key: entry.sourceId },
     };
   }
   return {
-    eventType: "avi:confluence:updated:page",
+    eventType: isReadEvent ? entry.eventType : "avi:confluence:updated:page",
     cloudId,
     page: { id: entry.sourceId },
   };

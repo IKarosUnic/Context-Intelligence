@@ -18,7 +18,6 @@ import {
   type ScheduledSweepReport,
 } from "../adapters/scheduledTrigger";
 import { handleProductEvent } from "../adapters/forgeTrigger";
-import { POLICY_V1 } from "../core/policy";
 
 export interface SweepRejection {
   status: "rejected" | "failed";
@@ -85,11 +84,3 @@ export const handler = async (context: unknown): Promise<SweepOutcome> => {
     return { status: "failed", reason: "SWEEP_FAILED" };
   }
 };
-
-export const SWEEP_INTERVAL = "hour" as const;
-
-/** Bounds the sweep relies on, exported so the manifest comment stays true. */
-export const SWEEP_BOUNDS = {
-  dlqBatchSize: POLICY_V1.dlqBatchSize,
-  deadLetterMaxAttempts: POLICY_V1.deadLetterMaxAttempts,
-} as const;

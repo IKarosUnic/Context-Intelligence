@@ -157,6 +157,35 @@ describe("normative contradictions", () => {
     );
   });
 
+  it("reports the live demo conflict across different duration units", () => {
+    const a = sectionsFromXhtml(
+      "<h2>Authentication Policy</h2><p>Access tokens must expire after 5 minutes with strict rotation.</p>",
+    );
+    const b = sectionsFromXhtml(
+      "<h2>Authentication Policy</h2><p>OAuth sessions must persist for 24 hours without re-authentication.</p>",
+    );
+    const found = contradictionsBetween([
+      { sourceId: "page:4423682", document: a },
+      { sourceId: "page:4653057", document: b },
+    ]);
+    assert.equal(found.length, 1);
+    assert.equal(found[0]!.kind, "quantity");
+    assert.ok(found[0]!.reason.includes("5 minutes"));
+    assert.ok(found[0]!.reason.includes("24 hours"));
+  });
+
+  it("does not contradict equal durations in different units", () => {
+    const a = sectionsFromXhtml("<p>Access tokens must expire after 60 minutes.</p>");
+    const b = sectionsFromXhtml("<p>OAuth sessions must persist for 1 hours without re-authentication.</p>");
+    assert.deepEqual(
+      contradictionsBetween([
+        { sourceId: "page:1", document: a },
+        { sourceId: "page:2", document: b },
+      ]),
+      [],
+    );
+  });
+
   it("builds a subject from technical words only", () => {
     assert.equal(subjectOf("The access token TTL must be 60 minutes."), "access token ttl");
   });

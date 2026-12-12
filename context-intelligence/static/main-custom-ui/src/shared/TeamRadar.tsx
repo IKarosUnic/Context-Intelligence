@@ -29,6 +29,11 @@ interface Props {
   persons: TeamRadarSummaryView["persons"];
   coordinationGaps?: TeamRadarSummaryView["coordinationGaps"];
   truncatedEdges?: boolean;
+  /** Controlled perspective. When absent the selector keeps local state. */
+  role?: string;
+  onRoleChange?: (role: string) => void;
+  loading?: boolean;
+  error?: string | null;
 }
 
 const ROLE_OPTIONS: Array<{ value: string; label: string }> = [
@@ -38,8 +43,13 @@ const ROLE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "developer", label: "Developer" },
 ];
 
-export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, persons, coordinationGaps = [], truncatedEdges }: Props) {
-  const [role, setRole] = useState("tech-lead");
+export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, persons, coordinationGaps = [], truncatedEdges, role: controlledRole, onRoleChange, loading = false, error = null }: Props) {
+  const [localRole, setLocalRole] = useState("tech-lead");
+  const role = controlledRole ?? localRole;
+  const changeRole = (next: string) => {
+    setLocalRole(next);
+    onRoleChange?.(next);
+  };
 
   return (
     <section style={styles.card} aria-label="Release and coordination radar">
@@ -52,7 +62,7 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
         Perspective{" "}
         <select
           value={role}
-          onChange={(e) => setRole(e.target.value)}
+          onChange={(e) => changeRole(e.target.value)}
           style={styles.select}
         >
           {ROLE_OPTIONS.map((option) => (
@@ -60,6 +70,14 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
           ))}
         </select>
       </label>
+      {loading && <p style={styles.state}>Loading the coordination radar…</p>}
+      {!loading && error && <p style={styles.warn}>{error}</p>}
+      {!loading && !error && checkedAt && (
+        <p style={styles.note}>
+          Checked {checkedAt}
+          {perspective ? ` · viewing as ${perspective}` : ""}
+        </p>
+      )}
 
       <div style={styles.row}>
         <div style={styles.metrics}>

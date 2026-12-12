@@ -145,6 +145,21 @@ export async function loadDiscovery(
       clock: systemClock,
     });
 
+  // L8 live fix: discovery must also see stored section trees whose source
+  // record was never saved through a panel read. The trigger seeds the tree
+  // (hashes only, no text) when a page is created or updated; this read then
+  // re-reads the page asUser before scoring. A tree without a source record
+  // still yields a candidate id.
+  let storedSectionIds: string[] = [];
+  try {
+    const sectionRows = await store.list<Record<string, unknown>>("ci-section", "sections:page:", 200);
+    storedSectionIds = sectionRows
+      .map((row) => (typeof row["sourceId"] === "string" ? (row["sourceId"] as string) : ""))
+      .filter((id) => id.startsWith("page:"));
+  } catch {
+    storedSectionIds = [];
+  }
+
   let stored: SourceRecord[] = [];
   try {
     stored = (await store.list<Record<string, unknown>>(
@@ -156,7 +171,33 @@ export async function loadDiscovery(
     stored = [];
   }
 
-  const candidates = stored
+  const storedById = new Map(stored.filter((row) => row.kind === "confluencePage").map((row) => [row.id, row]));
+  for (const id of storedSectionIds) {
+    if (!storedById.has(id)) {
+      storedById.set(id, {
+        id,
+        cloudId: input.cloudId,
+        kind: "confluencePage",
+        sourceId: id.slice("page:".length),
+        url: "",
+        title: null,
+        excerpt: null,
+        contentHash: "0".repeat(64),
+        snapshotVersion: null,
+        sourceUpdatedAt: input.nowIso,
+        ingestedAt: input.nowIso,
+        lastSeenAt: input.nowIso,
+        bodyState: "present",
+        textOwnerAccountId: null,
+        statusCategory: null,
+        assigneeAccountId: null,
+        deleted: false,
+        truncated: false,
+      } as SourceRecord);
+    }
+  }
+
+  const candidates = [...storedById.values()]
     .filter((row) => row.kind === "confluencePage" && !linked.has(row.id))
     .slice(0, 8);
   const readPage = deps.readPage ?? readPageAsUser;

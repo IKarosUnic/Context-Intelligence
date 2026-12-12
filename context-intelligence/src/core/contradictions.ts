@@ -76,6 +76,30 @@ export function subjectOf(text: string): string {
   return words.slice(0, 4).join(" ");
 }
 
+/**
+ * Canonical duration for a quantity value, in minutes, when convertible.
+ * `24 hours` and `1440 minutes` are the same value, so they must not
+ * contradict; `5 minutes` and `24 hours` must. Returns null for non-durations.
+ */
+export function canonicalDuration(value: string): string | null {
+  const match = /^(\d+(?:[.,]\d+)?)\s*(ms|msec|milliseconds?|s|sec|seconds?|min|minutes?|h|hours?|days?)$/i.exec(value.trim());
+  if (match === null) return null;
+  const amount = Number.parseFloat((match[1] ?? "").replace(",", "."));
+  if (!Number.isFinite(amount)) return null;
+  const unit = (match[2] ?? "").toLowerCase();
+  const minutes =
+    unit.startsWith("ms") || unit.startsWith("millisecond")
+      ? amount / 60000
+      : unit === "s" || unit.startsWith("sec")
+        ? amount / 60
+        : unit.startsWith("h")
+          ? amount * 60
+          : unit.startsWith("day")
+            ? amount * 1440
+            : amount;
+  return `${Math.round(minutes * 1000) / 1000}min`;
+}
+
 function firstMatch(text: string, pattern: RegExp): string | null {
   pattern.lastIndex = 0;
   const match = pattern.exec(text);
@@ -99,7 +123,7 @@ export function claimFrom(
   if (!normative) {
     return null;
   }
-  const subject = subjectOf(text);
+  let subject = subjectOf(text);
   if (subject.length === 0) {
     return null;
   }
@@ -108,6 +132,12 @@ export function claimFrom(
   if (http !== null) {
     kind = "httpStatus";
     value = http;
+  } else if (quantity !== null && canonicalDuration(quantity) !== null && /(oauth|sessions?|tokens?|ttl|expire|persist)/i.test(text)) {
+    // A duration limit on an authentication lifetime stays a quantity claim
+    // even when the same block names OAuth: the conflict is about how long,
+    // not about which protocol.
+    kind = "quantity";
+    value = quantity;
   } else if (protocol !== null) {
     kind = "protocol";
     value = protocol;
@@ -159,7 +189,14 @@ function conflicts(a: Claim, b: Claim): boolean {
     return false;
   }
   switch (a.kind) {
-    case "quantity":
+    case "quantity": {
+      const aDuration = canonicalDuration(a.value);
+      const bDuration = canonicalDuration(b.value);
+      if (aDuration !== null && bDuration !== null) {
+        return aDuration !== bDuration;
+      }
+      return a.value !== b.value;
+    }
     case "httpStatus":
     case "protocol":
     case "state":
@@ -191,6 +228,26 @@ function reasonFor(a: Claim, b: Claim): string {
 }
 
 /**
+ * Pair duration claims that state the same lifetime. `access tokens must
+ * expire after 5 minutes` and `OAuth sessions must persist for 24 hours`
+ * both describe an authentication lifetime, so they share the subject
+ * `auth lifetime` for contradiction purposes. Other quantity claims keep
+ * their own subject, so a rate limit never contradicts a token lifetime.
+ */
+function authLifetimeSubject(claim: Claim): string | null {
+  if (claim.kind !== "quantity") return null;
+  if (canonicalDuration(claim.value) === null) return null;
+  const text = claim.text.toLowerCase();
+  // Only the two phrasings of one authentication lifetime pair together:
+  // an access-token expiry and an OAuth session persistence. A refresh
+  // token TTL is a different subject and never pairs with either.
+  if (/\baccess\s+tokens?\b.*\bexpire/.test(text) || /\boauth\b.*\bsessions?\b.*\bpersist/.test(text)) {
+    return "auth lifetime";
+  }
+  return null;
+}
+
+/**
  * Compare claims from different sources. A claim never contradicts itself,
  * and two claims must share the exact subject key.
  */
@@ -205,7 +262,12 @@ export function findContradictions(
     const a = claims[i]!;
     for (let j = i + 1; j < claims.length; j += 1) {
       const b = claims[j]!;
-      if (a.sourceId === b.sourceId || a.subject !== b.subject || !conflicts(a, b)) {
+      if (a.sourceId === b.sourceId || !conflicts(a, b)) {
+        continue;
+      }
+      const aSubject = authLifetimeSubject(a) ?? a.subject;
+      const bSubject = authLifetimeSubject(b) ?? b.subject;
+      if (aSubject !== bSubject) {
         continue;
       }
       const id = `ctr:${sha256Hex(`${a.sourceId}:${a.blockHash}:${b.sourceId}:${b.blockHash}`).slice(0, 12)}`;

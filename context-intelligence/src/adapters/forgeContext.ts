@@ -267,10 +267,15 @@ export async function loadIssueContextDetailed(
 
   const discoveryFailed = remoteResult.outcome !== "ok";
 
-  // L7: a linked page that changed its requirement content is a gap for the
-  // panel too, not only for the trigger path. The tree of the current body is
-  // stored, the previous tree is read, and only a real content change is
-  // diffed. The first read stores the tree and produces no gap.
+  // L7 live fix: a linked page that changed its requirement content is a gap
+  // for the panel too, not only for the trigger path. The tree of the current
+  // body is stored, the previous tree is read, and only a real content change
+  // is diffed. The first read stores the tree and produces no gap.
+  //
+  // Why the trigger alone is not enough: the trigger reads the page as the
+  // app, finds no edge to the issue yet, and therefore writes no gap for the
+  // panel. And a panel read that overwrites the tree before diffing would
+  // erase the only baseline, so the previous tree is kept here.
   const sectionTrees: SectionTreePair[] = [];
   const sectionGaps: ContextGap[] = [];
   try {
@@ -284,6 +289,20 @@ export async function loadIssueContextDetailed(
         continue;
       }
       const stored = await repos.sections.get(page.record.id);
+      if (stored !== null && stored.contentHash !== page.record.contentHash) {
+        const before: SectionDocument = { sections: stored.sections, truncated: stored.truncated };
+        const diff = diffSectionDocuments(before, next, page.record.id);
+        sectionTrees.push({ sourceId: page.record.id, before, after: next, diff });
+        for (const change of diff.changes) {
+          const gap = requirementChangeGap(issueIngest.record, change, nowIso);
+          if (gap !== null) {
+            sectionGaps.push(gap);
+          }
+        }
+      }
+      // Store the current tree last. A later read then compares against the
+      // version this user just saw, and a panel read after an edit still has
+      // the previous tree if this write failed.
       await repos.sections.save({
         id: sectionDocumentId(page.record.id),
         cloudId,
@@ -293,18 +312,6 @@ export async function loadIssueContextDetailed(
         truncated: next.truncated,
         builtAt: nowIso,
       });
-      if (stored === null || stored.contentHash === page.record.contentHash) {
-        continue;
-      }
-      const before: SectionDocument = { sections: stored.sections, truncated: stored.truncated };
-      const diff = diffSectionDocuments(before, next, page.record.id);
-      sectionTrees.push({ sourceId: page.record.id, before, after: next, diff });
-      for (const change of diff.changes) {
-        const gap = requirementChangeGap(issueIngest.record, change, nowIso);
-        if (gap !== null) {
-          sectionGaps.push(gap);
-        }
-      }
     }
   } catch {
     // Storage is best effort: a failed tree write never hides the panel.

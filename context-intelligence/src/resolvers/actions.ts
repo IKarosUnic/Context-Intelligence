@@ -123,7 +123,12 @@ export function registerActions(resolver: Resolver): void {
     try {
       const store = createEntityStore({ backend: createKvsBackend({ client: kvs as unknown as Parameters<typeof createKvsBackend>[0]["client"], beginsWith: WhereConditions.beginsWith }), cloudId, clock: systemClock });
       const rows = await store.list<Record<string, unknown>>("ci-source", "jira:", 200);
-      const allIssues = rows.map((r) => r.value as unknown as SourceRecord).filter((r) => r.kind === "jiraIssue");
+      // store.list returns the stored records themselves. Older rows could
+      // arrive wrapped as {key, value}; accept both so a legacy row is never
+      // silently dropped by a shape check.
+      const allIssues = rows
+        .map((r) => (isRecord(r.value) ? r.value : r) as unknown as SourceRecord)
+        .filter((r) => r.kind === "jiraIssue");
       const verifiedKeys = new Set<string>();
       const tasks: TeamRadarTask[] = [];
       let suppressedCount = 0;
@@ -134,7 +139,8 @@ export function registerActions(resolver: Resolver): void {
           );
           if (!response.ok) { suppressedCount++; continue; }
           verifiedKeys.add(issue.sourceId);
-          const body: Record<string, unknown> = isRecord(await response.json()) ? (await response.json() as Record<string, unknown>) : {};
+          const rawBody: unknown = await response.json();
+          const body: Record<string, unknown> = isRecord(rawBody) ? rawBody : {};
           const fields: Record<string, unknown> = isRecord(body.fields) ? body.fields : {};
           const parentRaw: unknown = fields.parent;
           const parentKey = isRecord(parentRaw) && typeof parentRaw.key === "string" ? parentRaw.key : null;
@@ -170,6 +176,8 @@ export function registerActions(resolver: Resolver): void {
         } catch { /* keep suppressed already counted */ }
       }
       const contradictions: TeamGivenContext["contradictions"] = [];
+      // P2 live note: radar tasks now include the verified CI-4 parent,
+      // so parentKey is a real Jira parent object, not an inferred edge.
       const ctx: TeamGivenContext = { checkedAt: nowIso, tasks, edges: edgesData.edges, activeDriftGaps, activeRequirementGaps, contradictions, suppressedCount, truncatedEdges: edgesData.truncated };
       const rawRole = req.payload?.["role"];
       const viewRole: TeamRoleView | null = rawRole === "tech-lead" || rawRole === "pm" || rawRole === "qa" || rawRole === "developer" ? rawRole : null;

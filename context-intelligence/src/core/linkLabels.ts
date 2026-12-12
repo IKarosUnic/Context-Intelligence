@@ -19,6 +19,12 @@ export const DEPENDS_ON_LITERALS = new Set(["depends on", "depends"]);
 export const DEPENDENCY_OF_LITERALS = new Set(["is depended on by", "depended on by"]);
 export const RELATES_LITERALS = new Set(["relates to", "relates"]);
 export const CLONES_LITERALS = new Set(["clones", "is cloned by", "cloned by", "clone"]);
+/**
+ * Verified live on one-atlas-xdza.atlassian.net (12 Dec 2026): link type
+ * "Action item" has inward "action item from" and outward "has action item".
+ * It is a work-item relation, not a dependency, so it maps to `linksTo`.
+ */
+export const ACTION_ITEM_LITERALS = new Set(["action item from", "has action item"]);
 
 export type LinkEdgeType = "blocks" | "dependsOn" | "linksTo";
 
@@ -58,6 +64,7 @@ export function classifyLink(link: IssueLinkRef): LinkClassification {
     if (DEPENDENCY_OF_LITERALS.has(inward) && isInward) return { edgeType: "blocks", unknownLiteral: false, unknownFingerprint: null };
     if (RELATES_LITERALS.has(inward) || RELATES_LITERALS.has(outward)) return { edgeType: "linksTo", unknownLiteral: false, unknownFingerprint: null };
     if (CLONES_LITERALS.has(inward) || CLONES_LITERALS.has(outward)) return { edgeType: "linksTo", unknownLiteral: false, unknownFingerprint: null };
+    if (ACTION_ITEM_LITERALS.has(inward) || ACTION_ITEM_LITERALS.has(outward)) return { edgeType: "linksTo", unknownLiteral: false, unknownFingerprint: null };
     if (sideLabel) {
       return { edgeType: "linksTo", unknownLiteral: true, unknownFingerprint: fingerprint(link.direction, sideLabel) };
     }

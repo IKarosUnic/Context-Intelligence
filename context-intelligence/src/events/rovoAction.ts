@@ -31,8 +31,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * Accept both shapes the platform may use: tool fields at the top level, or
- * under `parameters` with the context in the second handler argument.
+ * Accept both shapes the platform may use: the action key in
+ * `payload.context.moduleKey` (the documented Forge shape), or tool fields at
+ * the top level / under `parameters` with the context in the second handler
+ * argument.
  */
 export async function handleRovoAction(
   payload: unknown,
@@ -54,11 +56,15 @@ export async function handleRovoAction(
   }
 
   const tool =
-    typeof parameters.name === "string"
-      ? parameters.name
-      : typeof parameters.tool === "string"
-        ? parameters.tool
-        : "";
+    typeof payloadContext.moduleKey === "string"
+      ? payloadContext.moduleKey
+      : typeof handlerContext.moduleKey === "string"
+        ? handlerContext.moduleKey
+        : typeof parameters.name === "string"
+          ? parameters.name
+          : typeof parameters.tool === "string"
+            ? parameters.tool
+            : "";
   const args = isRecord(parameters.arguments)
     ? parameters.arguments
     : isRecord(parameters.payload)

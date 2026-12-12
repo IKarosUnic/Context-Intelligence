@@ -129,8 +129,11 @@ export async function loadIssueContext(
     });
   }
 
+  // L6 live fix: the Jira Cloud v3 endpoint is singular (`remotelink`).
+  // The plural form answers 404, which made every panel report an incomplete
+  // remote-link search.
   const remoteResult = await readJson(() =>
-    user.requestJira(route`/rest/api/3/issue/${issueKey}/remotelinks`),
+    user.requestJira(route`/rest/api/3/issue/${issueKey}/remotelink`),
   );
 
   const siteUrl = siteUrlFromSelf((issueResult.body as { self?: unknown }).self);

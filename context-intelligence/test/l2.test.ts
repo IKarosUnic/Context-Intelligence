@@ -36,6 +36,13 @@ test("L2 linkLabels: exact literals classify blocks/dependsOn, unknown -> linksT
   assert.equal(classifyLink(mk({ direction: "inward", inwardLabel: "is blocked by" })).edgeType, "dependsOn");
   assert.equal(classifyLink(mk({ outwardLabel: "something-weird" })).edgeType, "linksTo");
   assert.ok(DEPENDS_ON_LITERALS.has("depends on"));
+  // Verified live on one-atlas-xdza.atlassian.net: type "Action item".
+  const actionIn = classifyLink(mk({ direction: "inward", inwardLabel: "action item from" }));
+  assert.equal(actionIn.edgeType, "linksTo");
+  assert.equal(actionIn.unknownLiteral, false);
+  const actionOut = classifyLink(mk({ outwardLabel: "has action item" }));
+  assert.equal(actionOut.edgeType, "linksTo");
+  assert.equal(actionOut.unknownLiteral, false);
 });
 test("L2 linkLabels: telemetry hashes unknown literal without storing text", () => {
   const link = { key: "Y-2", type: "Custom", direction: "outward", inwardLabel: null, outwardLabel: "secret-custom-literal", id: "1" } as unknown as IssueLinkRef;

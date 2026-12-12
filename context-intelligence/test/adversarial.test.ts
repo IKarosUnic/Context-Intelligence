@@ -24,6 +24,7 @@ import { blastRadius } from "../src/core/propagation.ts";
 import { requirementChangeGap } from "../src/core/rules.ts";
 import { explainSectionDiff } from "../src/rovo/actions.ts";
 import { createRovoToolkit } from "../src/rovo/mcp.ts";
+import { handleRovoAction } from "../src/events/rovoAction.ts";
 import { createEntityStore } from "../src/adapters/store.ts";
 import { fixedClock } from "../src/core/hooks.ts";
 import { createFakeStorage } from "./support/fakeStorage.ts";
@@ -357,6 +358,19 @@ test("Rovo: an unknown tool name is refused", async () => {
   assert.equal(outcome.ok, false);
   if (!outcome.ok) {
     assert.equal(outcome.reason, "UNKNOWN_TOOL");
+  }
+});
+
+test("Rovo action: the platform moduleKey selects the tool", async () => {
+  // Live shape: inputs at the top level, action key in payload.context.moduleKey.
+  const outcome = await handleRovoAction(
+    { context: { cloudId: CLOUD, moduleKey: "get-issue-context-brief" }, issueId: "CI-1" },
+    { installContext: `ari:cloud:ecosystem::installation/${CLOUD}` },
+  );
+  assert.equal(outcome.ok, false);
+  if (!outcome.ok) {
+    // Dispatch reached the asUser gate; it did not fail as an unknown tool.
+    assert.equal(outcome.reason, "AS_USER_REQUIRED");
   }
 });
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HumanBar, CausalTracer, BriefGroups } from "./CausalPanel";
+import { HumanBar, CausalTracer, BriefGroups, humanChangeLabel } from "./CausalPanel";
 import { DiscoveryPanel } from "./DiscoveryPanel";
 import { ProfileGuide } from "./ProfileGuide";
 import {
@@ -103,6 +103,7 @@ export function ContextPanel() {
   } | null>(null);
   const [acMessage, setAcMessage] = useState<string | null>(null);
   const [acBusy, setAcBusy] = useState(false);
+  const [reviewedGapIds, setReviewedGapIds] = useState<Set<string>>(() => new Set());
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncPatchPending, setSyncPatchPending] = useState<{
@@ -516,9 +517,26 @@ export function ContextPanel() {
 
   return (
     <main style={styles.page}>
-      <h1 style={styles.h1}>Context Intelligence</h1>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+        <h1 style={styles.h1}>Context Intelligence</h1>
+        <span
+          aria-label="Aislamiento de permisos"
+          style={{
+            fontSize: 10.5,
+            fontWeight: 600,
+            padding: "2px 8px",
+            borderRadius: 999,
+            background: "#E9F2FF",
+            color: "#0747A6",
+            border: "1px solid #B3D4FF",
+            whiteSpace: "nowrap",
+          }}
+        >
+          Solo fuentes accesibles para ti (asUser)
+        </span>
+      </div>
       <p style={styles.sub}>
-        Read-only by default. Jira changes only when you confirm a remediation.
+        Solo lectura por defecto. Jira y Confluence cambian únicamente cuando confirmas una acción.
       </p>
 
       {loading && <p style={styles.state}>Checking context…</p>}
@@ -639,19 +657,34 @@ export function ContextPanel() {
                 : "."}
             </p>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-              <button type="button" style={styles.button} onClick={checkAgain}>
-                Check again
-              </button>
-              <button type="button" style={styles.button} onClick={handleCopyPrBrief}>
-                Copiar PR Brief
+              <button
+                type="button"
+                style={{
+                  ...styles.button,
+                  background: "#0052CC",
+                  color: "#FFFFFF",
+                  borderColor: "#0052CC",
+                }}
+                disabled={acBusy || data.gaps.length === 0}
+                onClick={() => void handlePreviewAcSync()}
+              >
+                Sincronizar Acceptance Criteria
               </button>
               <button
                 type="button"
                 style={styles.button}
-                disabled={acBusy || data.gaps.length === 0}
-                onClick={() => void handlePreviewAcSync()}
+                onClick={() => {
+                  const target = document.getElementById("ci-discovery-panel");
+                  if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
               >
-                Sync Acceptance Criteria…
+                Parchear Confluence
+              </button>
+              <button type="button" style={styles.button} onClick={handleCopyPrBrief}>
+                Copiar PR Brief
+              </button>
+              <button type="button" style={styles.button} onClick={checkAgain}>
+                Actualizar
               </button>
             </div>
             {prBriefStatus && <p style={styles.note}>{prBriefStatus}</p>}
@@ -864,6 +897,43 @@ export function ContextPanel() {
               {syncMessage && <p style={styles.warn}>{syncMessage}</p>}
             </section>
           )}
+          {role === "qa" && (
+            <section
+              aria-label="Traspaso QA"
+              style={{
+                border: "1.5px solid #4C9AFF",
+                borderRadius: 8,
+                padding: "12px 14px",
+                marginBottom: 12,
+                background: "#F4F8FF",
+                boxSizing: "border-box",
+                width: "100%",
+              }}
+            >
+              <strong style={{ fontSize: 13.5, color: "#0747A6" }}>
+                Traspaso QA — Criterios a verificar antes de cerrar
+              </strong>
+              {data.gaps.filter((g) => g.section?.changeKind === "requirementChanged" || g.gapType === "outdatedDocument").length === 0 ? (
+                <p style={{ fontSize: 12, color: "#42526E", margin: "6px 0 0 0" }}>
+                  No hay requisitos modificados pendientes en esta revisión. Confirma la evidencia enlazada antes de cerrar el ticket.
+                </p>
+              ) : (
+                <ul style={{ margin: "6px 0 0 0", paddingLeft: 18 }}>
+                  {data.gaps
+                    .filter((g) => g.section?.changeKind === "requirementChanged" || g.gapType === "outdatedDocument")
+                    .map((g) => (
+                      <li key={`qa-${g.id}`} style={{ fontSize: 12, color: "#172B4D", lineHeight: 1.45, marginBottom: 4 }}>
+                        <strong>{humanChangeLabel(g.section?.changeKind ?? g.gapType)}</strong>
+                        {g.section?.headingPath && g.section.headingPath.length > 0
+                          ? ` (${g.section.headingPath.join(" / ")})`
+                          : ""}
+                        : {g.explanation}
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </section>
+          )}
           <CausalTracer
             nodes={diagram.nodes}
             edges={diagram.edges}
@@ -880,27 +950,64 @@ export function ContextPanel() {
           {Array.isArray(data.temporalDrift) && data.temporalDrift.length>0 && (<p style={styles.warn}>Temporal drift: {data.temporalDrift.length} linked page(s) changed after work started. See evidence below.</p>)}
           <BriefGroups briefs={data.briefs ?? []} gapsById={new Map(data.gaps.map(g=>[g.id,g]))} />
           <ProfileGuide data={data} onDone={checkAgain} />
-          {data.gaps.map((gap) => (
-            <section key={gap.id} style={styles.card} aria-label={`Gap ${gap.ruleId}`}>
-              <strong style={{ color: SEVERITY_COLOUR[gap.severity], fontSize: 14 }}>
-                {gap.severity.toUpperCase()} · {gap.gapType}
-              </strong>
+          {reviewedGapIds.size > 0 && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+                padding: "6px 10px",
+                marginBottom: 10,
+                borderRadius: 6,
+                background: "#F4F5F7",
+                border: "1px solid #DFE1E6",
+                fontSize: 12,
+                color: "#42526E",
+              }}
+            >
+              <span>{reviewedGapIds.size} hallazgo(s) marcado(s) como revisado(s)</span>
+              <button
+                type="button"
+                style={{ ...styles.button, fontSize: 11, padding: "4px 8px" }}
+                onClick={() => setReviewedGapIds(new Set())}
+              >
+                Restaurar
+              </button>
+            </div>
+          )}
+          {data.gaps
+            .filter((gap) => !reviewedGapIds.has(gap.id))
+            .map((gap) => (
+            <section
+              key={gap.id}
+              style={{ ...styles.card, width: "100%", boxSizing: "border-box" }}
+              aria-label={`Gap ${gap.ruleId}`}
+            >
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                <strong style={{ color: SEVERITY_COLOUR[gap.severity], fontSize: 13.5 }}>
+                  {humanChangeLabel(gap.section?.changeKind ?? gap.gapType)}
+                </strong>
+                <button
+                  type="button"
+                  style={{ ...styles.button, fontSize: 11, padding: "3px 8px", color: "#42526E" }}
+                  onClick={() =>
+                    setReviewedGapIds((prev) => {
+                      const next = new Set(prev);
+                      next.add(gap.id);
+                      return next;
+                    })
+                  }
+                >
+                  Marcar como revisado
+                </button>
+              </div>
               <p style={styles.text}>{gap.explanation}</p>
               {gap.section && (
                 <p style={styles.note} aria-label="Section change">
-                  Section: {gap.section.headingPath.length === 0 ? "document body" : gap.section.headingPath.join(" / ")}
-                  {" · "}{gap.section.changeKind}{" · "}{gap.section.sectionId}
+                  Sección: {gap.section.headingPath.length === 0 ? "Cuerpo del documento" : gap.section.headingPath.join(" / ")}
                 </p>
-              )}
-              {(gap.blockEvidenceIds ?? []).length > 0 && (
-                <ul style={styles.evidenceList} aria-label="Verified block evidence">
-                  {(gap.blockEvidenceIds ?? []).map((id) => (
-                    <li key={id} style={styles.evidenceItem}>
-                      <code style={styles.blockId}>{id}</code>
-                      <div style={styles.meta}>Block hash verified asUser</div>
-                    </li>
-                  ))}
-                </ul>
               )}
               <ul style={styles.evidenceList}>
                 {gap.evidence.map((item) => (
@@ -914,20 +1021,37 @@ export function ContextPanel() {
                       {item.title ?? item.sourceId}
                     </a>
                     <div style={styles.meta}>
-                      {item.kind} · updated {item.sourceUpdatedAt}
+                      {item.kind} · actualizado {item.sourceUpdatedAt}
                       {item.snapshotVersion ? ` · v${item.snapshotVersion}` : ""}
                     </div>
                     {item.excerpt && <div style={styles.excerpt}>{item.excerpt}</div>}
                   </li>
                 ))}
               </ul>
+              {(gap.blockEvidenceIds ?? []).length > 0 && (
+                <details style={{ marginTop: 6, fontSize: 11, color: "#5E6C84" }}>
+                  <summary style={{ cursor: "pointer" }}>
+                    Ver evidencia técnica ({(gap.blockEvidenceIds ?? []).length})
+                  </summary>
+                  <ul style={styles.evidenceList} aria-label="Verified block evidence">
+                    {(gap.blockEvidenceIds ?? []).map((id) => (
+                      <li key={id} style={styles.evidenceItem}>
+                        <code style={styles.blockId}>{id}</code>
+                        <div style={styles.meta}>Hash verificado vía asUser()</div>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
               <p style={styles.note}>
-                Rule {gap.ruleId} ({gap.ruleVersion}), detected {gap.detectedAt}.
+                Severidad {gap.severity.toUpperCase()} · detectado {gap.detectedAt}
               </p>
             </section>
           ))}
 
-          <DiscoveryPanel issueKey={data.issue?.key ?? ""} />
+          <div id="ci-discovery-panel">
+            <DiscoveryPanel issueKey={data.issue?.key ?? ""} />
+          </div>
 
           {data.hiddenGapCount > 0 && (
             <p style={styles.note}>
@@ -952,8 +1076,11 @@ const styles: Record<string, React.CSSProperties> = {
     fontFamily:
       "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
     color: "#172B4D",
-    padding: "16px",
-    maxWidth: "640px",
+    padding: "12px",
+    width: "100%",
+    maxWidth: "100%",
+    boxSizing: "border-box",
+    overflowX: "hidden",
   },
   h1: { fontSize: "20px", margin: "0 0 4px 0" },
   sub: { fontSize: "13px", color: "#5E6C84", margin: "0 0 16px 0" },

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -10,6 +10,7 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
@@ -143,8 +144,56 @@ function StatusBadge({ status }: { status: DiagramNodeStatus }) {
   );
 }
 
-const FLOW_NODE_WIDTH = 224;
-const FLOW_NODE_HEIGHT = 86;
+export function humanChangeLabel(raw?: string): string {
+  switch (raw) {
+    case "requirementChanged":
+    case "requirementChange":
+      return "Requisito modificado en Confluence";
+    case "temporalDrift":
+      return "Deriva temporal detectada";
+    case "contextChanged":
+      return "Contexto actualizado";
+    case "contextAdded":
+      return "Nuevo contexto añadido";
+    case "cosmetic":
+      return "Cambio cosmético";
+    case "outdatedDocument":
+      return "Documento desactualizado";
+    case "missingDocument":
+      return "Especificación faltante";
+    case "brokenLink":
+      return "Enlace roto";
+    case "closedDependency":
+      return "Dependencia cerrada";
+    case "noOwner":
+      return "Sin responsable asignado";
+    case "contradiction":
+      return "Contradicción normativa";
+    default:
+      return raw ? raw : "Actualización de contexto";
+  }
+}
+
+export function shortEdgeLabel(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes("contradic")) return "Contradice";
+  if (lower.includes("block") || lower.includes("broken") || lower.includes("closed")) return "Bloquea";
+  if (lower.includes("restrict")) return "Restringido";
+  if (lower.includes("impact") || lower.includes("downstream")) return "Impacta";
+  if (
+    lower.includes("requirement") ||
+    lower.includes("changed") ||
+    lower.includes("added") ||
+    lower.includes("drift") ||
+    lower.includes("outdated")
+  ) {
+    return "Cambio";
+  }
+  return truncateText(raw, 12);
+}
+
+const FLOW_NODE_WIDTH = 165;
+const FLOW_NODE_HEIGHT = 96;
 
 type ContextFlowNodeData = {
   diagramNode: DiagramNode;
@@ -169,28 +218,28 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
   const kindMeta = NODE_KIND_META[n.kind];
   const statusMeta = NODE_STATUS_META[n.status];
   const riskMeta = data.whatIfRisk ? WHAT_IF_META[data.whatIfRisk] : null;
-  const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 24);
+  const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 38);
   const subText = n.restricted
-    ? `${n.suppressedCount ?? 1} hidden via asUser()`
+    ? `${n.suppressedCount ?? 1} oculto(s) vía asUser()`
     : truncateText(
         n.blockHash
-          ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 8)}`
-          : n.sourceId || n.hash?.slice(0, 12) || n.id,
-        28,
+          ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 6)}`
+          : n.sourceId || n.hash?.slice(0, 10) || n.id,
+        22,
       );
 
   return (
     <div
       style={{
         width: FLOW_NODE_WIDTH,
-        height: FLOW_NODE_HEIGHT,
+        minHeight: FLOW_NODE_HEIGHT,
         borderRadius: 6,
         background: riskMeta ? riskMeta.bg : data.selected ? "#FFFFFF" : kindMeta.surface,
         border: `${riskMeta || data.selected ? 2 : 1.2}px ${n.restricted ? "dashed" : "solid"} ${
           riskMeta ? riskMeta.border : data.selected ? "#0052CC" : kindMeta.border
         }`,
         borderLeft: `4px solid ${riskMeta ? riskMeta.border : kindMeta.accent}`,
-        padding: "8px 10px 8px 10px",
+        padding: "7px 8px",
         boxSizing: "border-box",
         opacity: data.dimmed ? 0.35 : 1,
         fontFamily: FONT_SANS,
@@ -198,6 +247,9 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
+        gap: 4,
+        wordBreak: "break-word",
+        overflowWrap: "anywhere",
       }}
     >
       <Handle
@@ -205,15 +257,15 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
         position={Position.Left}
         style={{ background: kindMeta.accent, width: 7, height: 7, border: "1px solid #FFFFFF" }}
       />
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
-        <span style={{ fontSize: 9, fontWeight: 700, color: kindMeta.accent, letterSpacing: 0.3 }}>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 4, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 8.5, fontWeight: 700, color: kindMeta.accent, letterSpacing: 0.2 }}>
           {kindMeta.label.toUpperCase()}
         </span>
         <span
           style={{
-            fontSize: 8.5,
+            fontSize: 8,
             fontWeight: 600,
-            padding: "1px 6px",
+            padding: "1px 5px",
             borderRadius: 999,
             background: riskMeta ? riskMeta.bg : statusMeta.bg,
             color: riskMeta ? riskMeta.fg : statusMeta.fg,
@@ -226,12 +278,12 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
       </div>
       <div
         style={{
-          fontSize: 12,
+          fontSize: 11,
           fontWeight: 600,
+          lineHeight: 1.25,
           color: "#172B4D",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
+          wordBreak: "break-word",
+          overflowWrap: "anywhere",
         }}
         title={n.restricted ? "Restricted source" : n.label}
       >
@@ -239,12 +291,10 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
       </div>
       <div
         style={{
-          fontSize: 9.5,
+          fontSize: 8.5,
           fontFamily: FONT_MONO,
           color: "#5E6C84",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-          whiteSpace: "nowrap",
+          wordBreak: "break-all",
         }}
       >
         {subText}
@@ -271,10 +321,10 @@ function buildReactFlowGraph(
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: "LR",
-    nodesep: 38,
-    ranksep: 68,
-    marginx: 20,
-    marginy: 20,
+    nodesep: 28,
+    ranksep: 48,
+    marginx: 14,
+    marginy: 14,
   });
 
   for (const n of nodes) {
@@ -357,7 +407,7 @@ function buildReactFlowGraph(
       target: e.to,
       type: "smoothstep",
       animated: isWhatIfEdge,
-      label: truncateText(e.linkLabel, 20),
+      label: shortEdgeLabel(e.linkLabel),
       labelStyle: {
         fontFamily: FONT_SANS,
         fontSize: 9.5,
@@ -427,9 +477,27 @@ function BlockDiffViewer({ diffs }: { diffs: BlockDiffView[] }) {
 }
 
 export function CausalTracer(props: CausalTracerProps) {
-  const [viewMode, setViewMode] = useState<"graph" | "workflow">("graph");
+  const [viewMode, setViewMode] = useState<"graph" | "workflow">("workflow");
   const [selection, setSelection] = useState<SelectionState>(null);
   const [whatIfActive, setWhatIfActive] = useState(false);
+  const [rfInstance, setRfInstance] = useState<ReactFlowInstance<ContextFlowNodeType, Edge> | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el || !rfInstance || viewMode !== "graph" || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      try {
+        void rfInstance.fitView({ padding: 0.25 });
+      } catch {
+        // Ignore transient layout measurements
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [rfInstance, viewMode]);
 
   const profileLabel = resolveProfileLabel(props.role ?? "developer", props.familiarity);
   const nodeById = useMemo(() => new Map(props.nodes.map((n) => [n.id, n])), [props.nodes]);
@@ -553,20 +621,20 @@ export function CausalTracer(props: CausalTracerProps) {
             <button
               type="button"
               role="tab"
-              aria-selected={viewMode === "graph"}
-              onClick={() => setViewMode("graph")}
-              style={viewMode === "graph" ? styles.segActive : styles.segIdle}
-            >
-              Vista de Grafo
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={viewMode === "workflow"}
               onClick={() => setViewMode("workflow")}
               style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
             >
-              Flujo Guiado por Rol
+              Flujo Guiado
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "graph"}
+              onClick={() => setViewMode("graph")}
+              style={viewMode === "graph" ? styles.segActive : styles.segIdle}
+            >
+              Mapa Causal
             </button>
           </div>
           <button
@@ -671,9 +739,11 @@ export function CausalTracer(props: CausalTracerProps) {
         <div style={styles.split}>
           <div style={styles.canvasWrap}>
             <div
+              ref={canvasRef}
               style={{
                 height: 360,
                 width: "100%",
+                minWidth: 0,
                 borderRadius: 8,
                 border: "1px solid #DFE1E6",
                 background: "#FAFBFC",
@@ -685,8 +755,11 @@ export function CausalTracer(props: CausalTracerProps) {
                 nodes={flowNodes}
                 edges={flowEdges}
                 nodeTypes={NODE_TYPES}
+                onInit={setRfInstance}
                 fitView
-                fitViewOptions={{ padding: 0.18 }}
+                fitViewOptions={{ padding: 0.25 }}
+                minZoom={0.35}
+                maxZoom={1.2}
                 nodesDraggable={false}
                 nodesConnectable={false}
                 proOptions={{ hideAttribution: true }}
@@ -734,10 +807,10 @@ export function CausalTracer(props: CausalTracerProps) {
                 )}
                 {selectedNode.sectionPath && selectedNode.sectionPath.length > 0 && (
                   <div style={styles.detailField}>
-                    <div style={styles.fieldLabel}>ADF section</div>
+                    <div style={styles.fieldLabel}>Sección ADF</div>
                     <div style={styles.fieldVal}>
                       {selectedNode.sectionPath.join(" / ")}
-                      {selectedNode.changeKind ? ` · ${selectedNode.changeKind}` : ""}
+                      {selectedNode.changeKind ? ` · ${humanChangeLabel(selectedNode.changeKind)}` : ""}
                     </div>
                   </div>
                 )}
@@ -825,13 +898,18 @@ export function CausalTracer(props: CausalTracerProps) {
                   </div>
                   <p style={styles.stepDetail}>{step.detail}</p>
                   {step.evidenceIds.length > 0 && (
-                    <div style={styles.stepMeta}>
-                      Evidence: <code style={styles.code}>{step.evidenceIds.join(", ")}</code>
-                    </div>
+                    <details style={styles.stepMeta}>
+                      <summary style={{ cursor: "pointer" }}>
+                        Evidencia técnica ({step.evidenceIds.length})
+                      </summary>
+                      <div style={{ marginTop: 4 }}>
+                        <code style={styles.code}>{step.evidenceIds.join(", ")}</code>
+                      </div>
+                    </details>
                   )}
                   {step.codePaths && step.codePaths.length > 0 && (
                     <div style={styles.stepMeta}>
-                      Code: <code style={styles.code}>{step.codePaths.join(", ")}</code>
+                      Código: <code style={styles.code}>{step.codePaths.join(", ")}</code>
                     </div>
                   )}
                   {safeHttpsUrl(step.targetUrl) && (
@@ -1115,22 +1193,29 @@ export function BriefGroups(props: {
         const blockIds = gap?.blockEvidenceIds ?? it.evidenceIds.filter((id) => id.includes("#"));
         return (
           <div key={it.gapId} style={{ margin: "6px 0" }}>
-            <p style={{ fontSize: 12, margin: 0 }}>
-              {it.ruleId} ({it.severity}) at {it.at} — evidence: {it.evidenceIds.join(", ")}
+            <p style={{ fontSize: 12, margin: 0, fontWeight: 600, color: "#172B4D" }}>
+              {humanChangeLabel(section?.changeKind ?? it.ruleId)}{" "}
+              <span style={{ fontWeight: 400, color: "#5E6C84" }}>({it.severity})</span>
             </p>
             {section && (
               <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
-                Section{" "}
+                Sección:{" "}
                 {section.headingPath.length === 0
-                  ? "document body"
-                  : section.headingPath.join(" / ")}{" "}
-                · {section.changeKind}
+                  ? "Cuerpo del documento"
+                  : section.headingPath.join(" / ")}
               </p>
             )}
-            {blockIds.length > 0 && (
-              <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
-                Verified blocks: {blockIds.join(", ")}
-              </p>
+            {(it.evidenceIds.length > 0 || blockIds.length > 0) && (
+              <details style={{ fontSize: 11, color: "#5E6C84", marginTop: 2 }}>
+                <summary style={{ cursor: "pointer" }}>
+                  Ver evidencia técnica ({Math.max(it.evidenceIds.length, blockIds.length)})
+                </summary>
+                <div style={{ marginTop: 4 }}>
+                  <code style={styles.code}>
+                    {(blockIds.length > 0 ? blockIds : it.evidenceIds).join(", ")}
+                  </code>
+                </div>
+              </details>
             )}
           </div>
         );
@@ -1226,7 +1311,7 @@ const styles: Record<string, React.CSSProperties> = {
     gap: 10,
     alignItems: "stretch",
   },
-  canvasWrap: { flex: "1 1 360px", minWidth: 260 },
+  canvasWrap: { flex: "1 1 280px", minWidth: 0, width: "100%" },
   legend: {
     display: "flex",
     flexWrap: "wrap",
@@ -1234,8 +1319,8 @@ const styles: Record<string, React.CSSProperties> = {
     marginTop: 8,
   },
   detailPanel: {
-    flex: "0 1 250px",
-    minWidth: 210,
+    flex: "1 1 210px",
+    minWidth: 0,
     maxHeight: 392,
     overflowY: "auto",
     border: "1px solid #EBECF0",
@@ -1245,6 +1330,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: "flex",
     flexDirection: "column",
     gap: 6,
+    boxSizing: "border-box",
   },
   diffCard: {
     border: "1px solid #DFE1E6",

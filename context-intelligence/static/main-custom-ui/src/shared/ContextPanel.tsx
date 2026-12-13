@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Modal } from "@forge/bridge";
 import { HumanBar, CausalTracer, BriefGroups, humanChangeLabel } from "./CausalPanel";
 import { DiscoveryPanel } from "./DiscoveryPanel";
 import { ProfileGuide } from "./ProfileGuide";
@@ -13,6 +14,7 @@ import {
   applyConfluenceSectionPatch,
   applyRemediation,
   currentIssueKey,
+  currentModalView,
   dismissImplementationSyncProposal,
   fetchHumanProfile,
   fetchIssueContext,
@@ -104,6 +106,37 @@ export function ContextPanel() {
   const [acMessage, setAcMessage] = useState<string | null>(null);
   const [acBusy, setAcBusy] = useState(false);
   const [reviewedGapIds, setReviewedGapIds] = useState<Set<string>>(() => new Set());
+  const [isCausalModal, setIsCausalModal] = useState(false);
+  const [localGraphExpanded, setLocalGraphExpanded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    currentModalView()
+      .then((mv) => {
+        if (!cancelled && mv === "causal-graph") {
+          setIsCausalModal(true);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const openCausalModal = useCallback(() => {
+    try {
+      const modal = new Modal({
+        resource: "main-custom-ui/panel",
+        size: "max",
+        context: { modalView: "causal-graph", issueKey: data?.issue?.key ?? "" },
+      });
+      void Promise.resolve(modal.open()).catch(() => {
+        setLocalGraphExpanded((prev) => !prev);
+      });
+    } catch {
+      setLocalGraphExpanded((prev) => !prev);
+    }
+  }, [data]);
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncPatchPending, setSyncPatchPending] = useState<{
@@ -515,6 +548,66 @@ export function ContextPanel() {
     [data, checkAgain],
   );
 
+  if (isCausalModal) {
+    return (
+      <main style={{ ...styles.page, padding: 16 }}>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            marginBottom: 10,
+          }}
+        >
+          <div>
+            <h1 style={styles.h1}>
+              Mapa Causal y Diff{data?.issue?.key ? ` — ${data.issue.key}` : ""}
+            </h1>
+            <p style={{ ...styles.sub, margin: "2px 0 0 0" }}>
+              Solo fuentes accesibles para ti (asUser). Selecciona cualquier nodo para inspeccionar evidencia y diff visual.
+            </p>
+          </div>
+          <span
+            aria-label="Aislamiento de permisos"
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              padding: "2px 8px",
+              borderRadius: 999,
+              background: "#E9F2FF",
+              color: "#0747A6",
+              border: "1px solid #B3D4FF",
+              whiteSpace: "nowrap",
+            }}
+          >
+            Solo fuentes accesibles para ti (asUser)
+          </span>
+        </div>
+        {loading && <p style={styles.state}>Cargando mapa causal…</p>}
+        {!loading && error && <p style={styles.bad}>{error}</p>}
+        {!loading && data && (
+          <CausalTracer
+            nodes={diagram.nodes}
+            edges={diagram.edges}
+            workflowSteps={workflowSteps}
+            role={role}
+            familiarity={fam}
+            issueKey={data.issue?.key ?? ""}
+            checkedAt={data.checkedAt}
+            lastCheckedAt={data.lastCheckedAt}
+            blast={data.blastRadius}
+            suppressed={data.suppressedEvidenceCount}
+            allowInlineGraph={true}
+            defaultViewMode="graph"
+            isModalFullscreen={true}
+          />
+        )}
+      </main>
+    );
+  }
+
   return (
     <main style={styles.page}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
@@ -664,7 +757,15 @@ export function ContextPanel() {
                   background: "#0052CC",
                   color: "#FFFFFF",
                   borderColor: "#0052CC",
+                  fontWeight: 600,
                 }}
+                onClick={openCausalModal}
+              >
+                Abrir Mapa Causal y Diff (Pantalla Completa)
+              </button>
+              <button
+                type="button"
+                style={styles.button}
                 disabled={acBusy || data.gaps.length === 0}
                 onClick={() => void handlePreviewAcSync()}
               >
@@ -945,6 +1046,9 @@ export function ContextPanel() {
             lastCheckedAt={data.lastCheckedAt}
             blast={data.blastRadius}
             suppressed={data.suppressedEvidenceCount}
+            allowInlineGraph={localGraphExpanded}
+            defaultViewMode={localGraphExpanded ? "graph" : "workflow"}
+            onOpenFullscreenGraph={openCausalModal}
           />
           {data.descriptionState && data.descriptionState !== "present" && (<p style={styles.warn}>Description {data.descriptionState}: not enough evidence � result is unknown, no defect is invented.</p>)}
           {Array.isArray(data.temporalDrift) && data.temporalDrift.length>0 && (<p style={styles.warn}>Temporal drift: {data.temporalDrift.length} linked page(s) changed after work started. See evidence below.</p>)}

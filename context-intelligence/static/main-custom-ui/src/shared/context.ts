@@ -666,9 +666,21 @@ export async function saveCodeIndex(index: unknown): Promise<{ ok: boolean; modu
 export async function currentIssueKey(): Promise<string | null> {
   try {
     const context = (await view.getContext()) as {
-      extension?: { issue?: { key?: string } };
+      extension?: { issue?: { key?: string }; modal?: { issueKey?: string } };
     };
-    return context.extension?.issue?.key ?? null;
+    return context.extension?.modal?.issueKey || context.extension?.issue?.key || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function currentModalView(): Promise<string | null> {
+  try {
+    const context = (await view.getContext()) as {
+      extension?: { modal?: { modalView?: string } };
+    };
+    const modalView = context.extension?.modal?.modalView;
+    return typeof modalView === "string" && modalView.length > 0 ? modalView : null;
   } catch {
     return null;
   }

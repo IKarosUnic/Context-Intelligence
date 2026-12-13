@@ -117,6 +117,10 @@ export interface CausalTracerProps {
   isSandbox?: boolean;
   blast?: BlastView | null;
   suppressed: number;
+  allowInlineGraph?: boolean;
+  defaultViewMode?: "workflow" | "graph";
+  onOpenFullscreenGraph?: () => void;
+  isModalFullscreen?: boolean;
 }
 
 const FONT_SANS =
@@ -321,10 +325,10 @@ function buildReactFlowGraph(
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: "LR",
-    nodesep: 28,
-    ranksep: 48,
-    marginx: 14,
-    marginy: 14,
+    nodesep: 55,
+    ranksep: 75,
+    marginx: 24,
+    marginy: 24,
   });
 
   for (const n of nodes) {
@@ -477,27 +481,38 @@ function BlockDiffViewer({ diffs }: { diffs: BlockDiffView[] }) {
 }
 
 export function CausalTracer(props: CausalTracerProps) {
-  const [viewMode, setViewMode] = useState<"graph" | "workflow">("workflow");
+  const allowGraph = props.allowInlineGraph === true;
+  const [viewMode, setViewMode] = useState<"graph" | "workflow">(
+    allowGraph ? (props.defaultViewMode ?? "workflow") : "workflow",
+  );
   const [selection, setSelection] = useState<SelectionState>(null);
   const [whatIfActive, setWhatIfActive] = useState(false);
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance<ContextFlowNodeType, Edge> | null>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = canvasRef.current;
-    if (!el || !rfInstance || viewMode !== "graph" || typeof ResizeObserver === "undefined") {
+    if (!el || !allowGraph || viewMode !== "graph") {
+      return;
+    }
+    setContainerWidth(el.clientWidth);
+    if (typeof ResizeObserver === "undefined") {
       return;
     }
     const observer = new ResizeObserver(() => {
-      try {
-        void rfInstance.fitView({ padding: 0.25 });
-      } catch {
-        // Ignore transient layout measurements
+      setContainerWidth(el.clientWidth);
+      if (rfInstance) {
+        try {
+          void rfInstance.fitView({ padding: 0.25 });
+        } catch {
+          // Ignore transient layout measurements
+        }
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [rfInstance, viewMode]);
+  }, [rfInstance, viewMode, allowGraph]);
 
   const profileLabel = resolveProfileLabel(props.role ?? "developer", props.familiarity);
   const nodeById = useMemo(() => new Map(props.nodes.map((n) => [n.id, n])), [props.nodes]);
@@ -617,62 +632,81 @@ export function CausalTracer(props: CausalTracerProps) {
           </div>
         </div>
         <div style={styles.controls}>
-          <div role="tablist" aria-label="Diagram view mode" style={styles.segmented}>
+          {allowGraph ? (
+            <div role="tablist" aria-label="Diagram view mode" style={styles.segmented}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "workflow"}
+                onClick={() => setViewMode("workflow")}
+                style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
+              >
+                Flujo Guiado
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === "graph"}
+                onClick={() => setViewMode("graph")}
+                style={viewMode === "graph" ? styles.segActive : styles.segIdle}
+              >
+                Mapa Causal
+              </button>
+            </div>
+          ) : (
+            props.onOpenFullscreenGraph && (
+              <button
+                type="button"
+                onClick={props.onOpenFullscreenGraph}
+                style={{
+                  ...styles.exportBtn,
+                  background: "#0052CC",
+                  borderColor: "#0052CC",
+                  color: "#FFFFFF",
+                }}
+              >
+                Abrir Mapa Causal y Diff (Pantalla Completa)
+              </button>
+            )
+          )}
+          {allowGraph && (
             <button
               type="button"
-              role="tab"
-              aria-selected={viewMode === "workflow"}
-              onClick={() => setViewMode("workflow")}
-              style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
-            >
-              Flujo Guiado
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={viewMode === "graph"}
-              onClick={() => setViewMode("graph")}
-              style={viewMode === "graph" ? styles.segActive : styles.segIdle}
-            >
-              Mapa Causal
-            </button>
-          </div>
-          <button
-            type="button"
-            aria-pressed={whatIfActive}
-            onClick={() => {
-              const next = !whatIfActive;
-              setWhatIfActive(next);
-              if (next) {
-                setViewMode("graph");
-                const preferred =
-                  simulatableNodes.find((n) => n.kind === "spec" || n.kind === "code") ??
-                  simulatableNodes[0];
-                if (preferred && selection?.kind !== "node") {
-                  setSelection({ kind: "node", id: preferred.id });
-                }
-              }
-            }}
-            style={{
-              ...styles.exportBtn,
-              ...(whatIfActive
-                ? {
-                    background: "#EAE6FF",
-                    borderColor: "#6554C0",
-                    color: "#403294",
+              aria-pressed={whatIfActive}
+              onClick={() => {
+                const next = !whatIfActive;
+                setWhatIfActive(next);
+                if (next) {
+                  setViewMode("graph");
+                  const preferred =
+                    simulatableNodes.find((n) => n.kind === "spec" || n.kind === "code") ??
+                    simulatableNodes[0];
+                  if (preferred && selection?.kind !== "node") {
+                    setSelection({ kind: "node", id: preferred.id });
                   }
-                : {}),
-            }}
-          >
-            Simular cambio
-          </button>
+                }
+              }}
+              style={{
+                ...styles.exportBtn,
+                ...(whatIfActive
+                  ? {
+                      background: "#EAE6FF",
+                      borderColor: "#6554C0",
+                      color: "#403294",
+                    }
+                  : {}),
+              }}
+            >
+              Simular cambio
+            </button>
+          )}
           <button type="button" onClick={handleExport} style={styles.exportBtn}>
             Export visual map
           </button>
         </div>
       </div>
 
-      {viewMode === "graph" && whatIfActive && whatIfSimulation && (
+      {allowGraph && viewMode === "graph" && whatIfActive && whatIfSimulation && (
         <div
           aria-label="What-If downstream simulator"
           style={{
@@ -735,13 +769,13 @@ export function CausalTracer(props: CausalTracerProps) {
         </div>
       )}
 
-      {viewMode === "graph" ? (
+      {allowGraph && viewMode === "graph" ? (
         <div style={styles.split}>
           <div style={styles.canvasWrap}>
             <div
               ref={canvasRef}
               style={{
-                height: 360,
+                height: props.isModalFullscreen ? "min(72vh, 640px)" : 380,
                 width: "100%",
                 minWidth: 0,
                 borderRadius: 8,
@@ -768,15 +802,17 @@ export function CausalTracer(props: CausalTracerProps) {
               >
                 <Background color="#DFE1E6" gap={18} size={1} />
                 <Controls showInteractive={false} />
-                <MiniMap
-                  pannable
-                  zoomable
-                  style={{ height: 76, width: 120 }}
-                  nodeColor={(node) => {
-                    const d = (node.data as ContextFlowNodeData | undefined)?.diagramNode;
-                    return d ? NODE_KIND_META[d.kind].accent : "#6B778C";
-                  }}
-                />
+                {containerWidth >= 760 && (
+                  <MiniMap
+                    pannable
+                    zoomable
+                    style={{ height: 76, width: 120 }}
+                    nodeColor={(node) => {
+                      const d = (node.data as ContextFlowNodeData | undefined)?.diagramNode;
+                      return d ? NODE_KIND_META[d.kind].accent : "#6B778C";
+                    }}
+                  />
+                )}
               </ReactFlow>
             </div>
 
@@ -1138,6 +1174,8 @@ export function SandboxPanel() {
         lastCheckedAt={changedAt}
         isSandbox={true}
         suppressed={0}
+        allowInlineGraph={true}
+        defaultViewMode="graph"
       />
 
       {result && (

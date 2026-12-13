@@ -200,6 +200,41 @@ describe("P4: commentDecisions pure core", () => {
     assert.deepEqual(noPages, []);
   });
 
+  it("ranks target sections by technical term overlap instead of picking the first block", () => {
+    const multiXhtml = [
+      "<h2>Token Expiration</h2>",
+      "<p>Access tokens must expire after 5 minutes with strict sender-constrained rotation.</p>",
+      "<h2>Webhook Signature Verification</h2>",
+      "<p>All incoming webhook callbacks require HMAC validation and payload checks.</p>",
+    ].join("");
+    const multiDoc = sectionsFromXhtml(multiXhtml);
+    const webhookBlock = multiDoc.sections.find((s) =>
+      s.headingPath.includes("Webhook Signature Verification"),
+    )?.blocks[0];
+    assert.ok(webhookBlock);
+
+    const decisions = extractCommentDecisions({
+      issueKey: "CI-6",
+      issueUrl: "https://example.atlassian.net/browse/CI-6",
+      comments: [
+        {
+          id: "84900",
+          authorDisplayName: "Roberto",
+          authorAccountId: "acc-1",
+          created: NOW,
+          body: adfParagraph(
+            "Note: After load testing with distributor ERPs, webhook payload tolerance must be reduced from 300 seconds to 60 seconds.",
+          ),
+        },
+      ],
+      linkedDocuments: [{ sourceId: "page:5210114", document: multiDoc }],
+    });
+
+    assert.equal(decisions.length, 1);
+    assert.deepEqual(decisions[0]!.targetHeadingPath, ["Webhook Signature Verification"]);
+    assert.equal(decisions[0]!.targetBlockHash, webhookBlock.blockHash);
+  });
+
   it("escapes markup, strips unsafe URLs, inserts non-destructively, and blocks duplicates", () => {
     const decision: CommentDecision = {
       id: "cd:0123456789ab",

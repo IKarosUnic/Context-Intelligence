@@ -8,7 +8,7 @@
  */
 
 import kvs, { WhereConditions } from "@forge/kvs";
-import { createEntityStore } from "./store";
+import { createEntityStore, type EntityStore } from "./store";
 import { createKvsBackend } from "./kvsBackend";
 import { systemClock } from "../core/hooks";
 import { parseCodeIndex, type CodeIndex } from "../core/codeContext";
@@ -32,12 +32,15 @@ function storeFor(cloudId: string) {
   });
 }
 
-export async function loadCodeIndex(cloudId: string): Promise<StoredCodeIndex | null> {
+export async function loadCodeIndex(
+  cloudId: string,
+  store?: EntityStore,
+): Promise<StoredCodeIndex | null> {
   if (cloudId.length === 0) {
     return null;
   }
   try {
-    const row = await storeFor(cloudId).get<Record<string, unknown>>("ci-code", CODE_INDEX_KEY);
+    const row = await (store ?? storeFor(cloudId)).get<Record<string, unknown>>("ci-code", CODE_INDEX_KEY);
     if (row === undefined) {
       return null;
     }
@@ -67,6 +70,7 @@ export async function saveCodeIndex(
   cloudId: string,
   raw: unknown,
   nowIso: string,
+  store?: EntityStore,
 ): Promise<SaveCodeIndexResult> {
   if (cloudId.length === 0) {
     return { ok: false, modules: 0, dropped: 0, reason: "NO_INSTALL_CONTEXT" };
@@ -80,7 +84,8 @@ export async function saveCodeIndex(
     modules: parsed.index.modules.slice(0, MAX_STORED_MODULES),
   };
   try {
-    await storeFor(cloudId).put("ci-code", CODE_INDEX_KEY, {
+    await (store ?? storeFor(cloudId)).put("ci-code", CODE_INDEX_KEY, {
+      cloudId,
       index: capped as unknown as Record<string, unknown>,
       savedAt: nowIso,
     });

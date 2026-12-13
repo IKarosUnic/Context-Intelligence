@@ -166,11 +166,19 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
       const contradictions = Array.isArray(payload.contradictions)
         ? (payload.contradictions as BriefInput["contradictions"])
         : undefined;
+      const discoveredSources = Array.isArray(payload.discoveredSources)
+        ? (payload.discoveredSources as BriefInput["discoveredSources"])
+        : undefined;
+      const crossDocContradictions = Array.isArray(payload.crossDocContradictions)
+        ? (payload.crossDocContradictions as BriefInput["crossDocContradictions"])
+        : undefined;
       return getIssueContextBrief({
         ...input,
         ...(sections === undefined ? {} : { sections }),
         ...(codeMatches === undefined ? {} : { codeMatches }),
         ...(contradictions === undefined ? {} : { contradictions }),
+        ...(discoveredSources === undefined ? {} : { discoveredSources }),
+        ...(crossDocContradictions === undefined ? {} : { crossDocContradictions }),
       });
     }
     case "analyze-blast-radius": {
@@ -231,6 +239,8 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
       const summary = typeof payload.summary === "string" ? payload.summary : "";
       const requirements = Array.isArray(payload.requirements) ? payload.requirements : [];
       const contradictions = Array.isArray(payload.contradictions) ? payload.contradictions : [];
+      const discoveredSources = Array.isArray(payload.discoveredSources) ? payload.discoveredSources : [];
+      const crossDocContradictions = Array.isArray(payload.crossDocContradictions) ? payload.crossDocContradictions : [];
       const codeMatches = Array.isArray(payload.codeMatches) ? payload.codeMatches : undefined;
       const profile = payload.profile;
       return {
@@ -248,6 +258,24 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
           };
         }),
         contradictions: contradictions.map((c: { id: string; subject: string; sourceA?: {sourceId:string; blockHash:string}; sourceB?: {sourceId:string; blockHash:string} }) => {
+          const sourceA = c.sourceA ?? { sourceId: "", blockHash: "" };
+          const sourceB = c.sourceB ?? { sourceId: "", blockHash: "" };
+          return {
+            id: c.id,
+            subject: c.subject,
+            sourceA: `${sourceA.sourceId}#${sourceA.blockHash}`,
+            sourceB: `${sourceB.sourceId}#${sourceB.blockHash}`,
+          };
+        }),
+        discoveredSources: discoveredSources.map((d: { sourceId?: string; title?: string; score?: number; matchedTerms?: string[]; evidenceIds?: string[]; url?: string }) => ({
+          sourceId: typeof d.sourceId === "string" ? d.sourceId : "",
+          title: typeof d.title === "string" ? d.title : "",
+          score: typeof d.score === "number" ? d.score : 0,
+          matchedTerms: Array.isArray(d.matchedTerms) ? d.matchedTerms : [],
+          evidenceIds: Array.isArray(d.evidenceIds) ? d.evidenceIds : [],
+          url: typeof d.url === "string" ? d.url : "",
+        })),
+        crossDocContradictions: crossDocContradictions.map((c: { id: string; subject: string; sourceA?: {sourceId:string; blockHash:string}; sourceB?: {sourceId:string; blockHash:string} }) => {
           const sourceA = c.sourceA ?? { sourceId: "", blockHash: "" };
           const sourceB = c.sourceB ?? { sourceId: "", blockHash: "" };
           return {

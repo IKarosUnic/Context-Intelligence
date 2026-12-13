@@ -71,7 +71,11 @@ export function hydratedPayload(
       if (key === null) {
         return null;
       }
-      return { edges: hydrated.edges, startId: workEntityId(key) };
+      const jiraId = `jira:${key.toUpperCase()}`;
+      const usesJiraId = hydrated.edges.some(
+        (edge) => edge.fromId === jiraId || edge.toId === jiraId,
+      );
+      return { edges: hydrated.edges, startId: usesJiraId ? jiraId : workEntityId(key) };
     }
     case "detect-temporal-drift":
       if (hydrated.issue === null) {

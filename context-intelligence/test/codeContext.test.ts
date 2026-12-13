@@ -13,6 +13,8 @@ import {
 } from "../src/core/codeContext.ts";
 import { buildProfileView, type BriefSectionInput } from "../src/intelligence/adapter.ts";
 import { guidedSubtaskDraft, contextBriefNote } from "../src/rovo/remediation.ts";
+import { saveCodeIndex, loadCodeIndex } from "../src/adapters/codeIndex.ts";
+import { createEntityStore, type StorageBackend } from "../src/adapters/store.ts";
 import type { ContextGap } from "../src/core/types.ts";
 import type { HumanProfile } from "../src/core/humanContext.ts";
 
@@ -193,4 +195,56 @@ test("P1: the guided subtask adapts to the role and cites evidence", () => {
   assert.ok(note.includes("requirementChange"));
   assert.ok(note.includes("Readiness was not changed"));
   assert.ok(note.length <= 5_000);
+});
+
+test("P1: saveCodeIndex persists with cloudId and loadCodeIndex round-trips", async () => {
+  const rows = new Map<string, unknown>();
+  const backend: StorageBackend = {
+    async get(key) {
+      return rows.get(key);
+    },
+    async put(key, value) {
+      rows.set(key, value);
+    },
+    async delete(key) {
+      rows.delete(key);
+    },
+    async list(prefix, limit) {
+      const matched = [...rows.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .slice(0, limit)
+        .map(([key, value]) => ({ key, value }));
+      return { rows: matched, truncated: false };
+    },
+  };
+  const store = createEntityStore({ backend, cloudId: CLOUD, clock: () => NOW });
+  const payload = {
+    project: "distributor-core-v2",
+    generatedAt: NOW,
+    modules: [
+      { path: "src/auth/tokenRotation.ts", symbols: ["rotateRefreshToken"] },
+      { path: "src/webhooks/signatureGuard.ts", symbols: ["verifyWebhookSignature"] },
+      { path: "src/orders/distributorSync.ts", symbols: ["syncDistributorBatchOrders"] },
+      { path: "src/orders/idempotencyStore.ts", symbols: ["acquireIdempotencyKey"] },
+    ],
+  };
+
+  const saved = await saveCodeIndex(CLOUD, payload, NOW, store);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.modules, 4);
+  assert.equal(saved.dropped, 0);
+
+  const loaded = await loadCodeIndex(CLOUD, store);
+  assert.ok(loaded !== null);
+  assert.equal(loaded.index.modules.length, 4);
+  assert.equal(loaded.savedAt, NOW);
+  assert.deepEqual(
+    loaded.index.modules.map((m) => m.path),
+    [
+      "src/auth/tokenRotation.ts",
+      "src/orders/distributorSync.ts",
+      "src/orders/idempotencyStore.ts",
+      "src/webhooks/signatureGuard.ts",
+    ],
+  );
 });

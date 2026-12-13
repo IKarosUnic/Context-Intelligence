@@ -76,11 +76,34 @@ function decisionIdFor(
   return `cd:${sha256Hex(`${commentId}|${blockHash}|${targetPageSourceId}`).slice(0, 12)}`;
 }
 
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "must", "shall", "should",
+  "after", "before", "into", "onto", "over", "under", "than", "then", "when", "where",
+  "have", "has", "had", "been", "being", "are", "was", "were", "will", "would",
+  "could", "may", "might", "can", "not", "only", "also", "more", "less", "all", "any",
+  "each", "every", "note", "reduced", "changed", "updated",
+  "para", "con", "por", "que", "los", "las", "del", "una", "uno", "como", "pero",
+  "mas", "más", "sin", "sobre", "entre", "debe", "deben", "tras", "desde", "hasta",
+  "antes", "despues", "después", "esto", "esta", "estos", "estas",
+]);
+
+function normalizeTerm(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower.length >= 5 && lower.endsWith("s") && !lower.endsWith("ss")) {
+    return lower.slice(0, -1);
+  }
+  return lower;
+}
+
 function termsOf(text: string): Set<string> {
   const out = new Set<string>();
   for (const part of text.toLowerCase().split(/[^a-z0-9áéíóúüñ]+/i)) {
-    if (part.length >= 3) {
-      out.add(part);
+    if (part.length < 3 || /^\d+$/.test(part) || STOPWORDS.has(part)) {
+      continue;
+    }
+    const norm = normalizeTerm(part);
+    if (!STOPWORDS.has(norm)) {
+      out.add(norm);
     }
   }
   return out;
@@ -126,11 +149,14 @@ function bestTargetForClaim(
         const blockTerms = termsOf(block.text);
         let overlap = 0;
         for (const term of claimTerms) {
-          if (headingTerms.has(term) || blockTerms.has(term)) {
+          if (headingTerms.has(term)) {
+            overlap += 2;
+          }
+          if (blockTerms.has(term)) {
             overlap += 1;
           }
         }
-        if (overlap > pageBest.score) {
+        if (pageBest.blockHash === null || overlap > pageBest.score) {
           pageBest = {
             blockHash: block.blockHash,
             headingPath: [...section.headingPath],

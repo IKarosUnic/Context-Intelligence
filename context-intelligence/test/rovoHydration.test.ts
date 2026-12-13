@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handleRovoAction } from "../src/events/rovoAction.ts";
+import { handleRovoAction, normalizeBlastEntityId } from "../src/events/rovoAction.ts";
 import {
   expandVerifiedBlocks,
   mergeCarriedGaps,
@@ -257,6 +257,115 @@ test("L7: blast radius runs over the verified graph, two hops deep", async () =>
   const byId = new Map(result.affected.map((item) => [item.entityId, item.depth]));
   assert.equal(byId.get("work:CI-10"), 1);
   assert.equal(byId.get("work:CI-11"), 2);
+});
+
+test("blast-radius normalizes bare Jira keys and numeric Confluence page ids", async () => {
+  assert.equal(normalizeBlastEntityId("CI-6"), "jira:CI-6");
+  assert.equal(normalizeBlastEntityId("ci-6"), "jira:CI-6");
+  assert.equal(normalizeBlastEntityId("5210114"), "page:5210114");
+  assert.equal(normalizeBlastEntityId("work:CI-6"), "work:CI-6");
+
+  const ciEdges: Relationship[] = [
+    {
+      id: edgeId("jira:CI-7", "dependsOn", "jira:CI-6"),
+      cloudId: CLOUD,
+      fromId: "jira:CI-7",
+      toId: "jira:CI-6",
+      type: "dependsOn",
+      evidenceSourceId: "jira:CI-7",
+      validFrom: NOW,
+      firstSeenAt: NOW,
+      lastSeenAt: NOW,
+    },
+  ];
+  const outcome = await handleRovoAction(
+    forgePayload("get-blast-radius", { startId: "CI-6", edges: ciEdges }),
+    undefined,
+    { now: () => NOW, asUserCheck: async () => true },
+  );
+  assert.equal(outcome.ok, true);
+  if (!outcome.ok) {
+    return;
+  }
+  const result = outcome.invocation.result as {
+    triggerId: string;
+    affected: Array<{ entityId: string; depth: number }>;
+  };
+  assert.equal(result.triggerId, "jira:CI-6");
+  assert.deepEqual(
+    result.affected.map((item) => item.entityId),
+    ["jira:CI-7"],
+  );
+});
+
+test("brief and handoff expose discoveredSources and crossDocContradictions without leaking 403/404", async () => {
+  const discoveryDeps = {
+    ...deps,
+    loadDiscovery: async () => ({
+      issueKey: "jira:CI-8",
+      checkedAt: NOW,
+      candidatesChecked: 2,
+      candidatesSkipped: 2,
+      discovery: [
+        {
+          sourceId: "page:5341185",
+          kind: "confluencePage" as const,
+          title: "[SEC] OWASP Session & Identity Hardening Standard",
+          score: 8.4,
+          matchedTerms: ["session", "timeout", "distributor"],
+          evidence: [{ sourceId: "page:5341185", blockHash: "aaa111", sectionId: "s1", headingPath: ["Timeouts"] }],
+          evidenceClass: "suggested_discovery" as const,
+          url: "https://example.atlassian.net/wiki/spaces/C/pages/5341185",
+        },
+      ],
+      contradictions: [
+        {
+          id: "ctr:cross1",
+          subject: "access tokens expire",
+          sourceA: { sourceId: "page:5210114", blockHash: "b1", headingPath: ["Token Expiration"], text: "5 min" },
+          sourceB: { sourceId: "page:5341185", blockHash: "b2", headingPath: ["Timeouts"], text: "60 min" },
+        },
+      ],
+      commentDecisions: [],
+      commentsRead: 0,
+    }),
+  };
+
+  const brief = await handleRovoAction(
+    forgePayload("get-issue-context-brief", { issueKey: "CI-8" }),
+    undefined,
+    discoveryDeps,
+  );
+  assert.equal(brief.ok, true);
+  if (brief.ok) {
+    const res = brief.invocation.result as {
+      discoveredSources?: Array<{ sourceId: string }>;
+      crossDocContradictions?: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      res.discoveredSources?.map((s) => s.sourceId),
+      ["page:5341185"],
+    );
+    assert.deepEqual(
+      res.crossDocContradictions?.map((c) => c.id),
+      ["ctr:cross1"],
+    );
+  }
+
+  const handoff = await handleRovoAction(
+    forgePayload("get-agent-handoff-package", { issueKey: "CI-6" }),
+    undefined,
+    discoveryDeps,
+  );
+  assert.equal(handoff.ok, true);
+  if (handoff.ok) {
+    const res = handoff.invocation.result as {
+      discoveredSources: Array<{ sourceId: string }>;
+      crossDocContradictions: Array<{ id: string; sourceA: string; sourceB: string }>;
+    };
+    assert.deepEqual(res.discoveredSources.map((s) => s.sourceId), ["page:5341185"]);
+    assert.equal(res.crossDocContradictions[0]!.sourceB, "page:5341185#b2");
+  }
 });
 
 test("L7: temporal drift uses the proven start and page timestamps", async () => {

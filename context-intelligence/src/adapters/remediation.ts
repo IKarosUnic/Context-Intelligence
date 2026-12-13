@@ -162,6 +162,7 @@ export async function applyRemediation(input: ApplyRemediationInput): Promise<Re
 
   try {
     await store.put("ci-remediation", key, {
+      cloudId: input.cloudId,
       operationKey: key,
       kind: planned.plan.kind,
       issueKey: planned.plan.issueKey,

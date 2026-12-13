@@ -28,7 +28,13 @@ import {
   type PromoteCommentInput,
 } from "../adapters/confluenceWriter";
 import { applyBatchSync, type BatchSyncApplyResult } from "../adapters/batchSync";
-import { commentDecisionsForHydrated, type CommentReadResult } from "../adapters/discoveryContext";
+import {
+  commentDecisionsForHydrated,
+  loadDiscovery,
+  type CommentReadResult,
+  type DiscoveryDeps,
+  type DiscoveryResponse,
+} from "../adapters/discoveryContext";
 import {
   contextBriefNote,
   guidedSubtaskDraft,
@@ -61,6 +67,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]+-\d+$/i;
 
+/**
+ * Normalize raw entity IDs for blast-radius queries:
+ * - bare Jira key (`CI-6`) -> `jira:CI-6`
+ * - bare numeric Confluence page id (`5210114`) -> `page:5210114`
+ * - already-prefixed values pass through trimmed.
+ */
+export function normalizeBlastEntityId(raw: string): string {
+  const trimmed = raw.trim();
+  if (ISSUE_KEY.test(trimmed)) {
+    return `jira:${trimmed.toUpperCase()}`;
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return `page:${trimmed}`;
+  }
+  return trimmed;
+}
+
 /** The issue key a caller named, from any of the manifest input names. */
 function issueKeyFrom(args: Readonly<Record<string, unknown>>): string | null {
   const raw =
@@ -78,6 +101,24 @@ function issueKeyFrom(args: Readonly<Record<string, unknown>>): string | null {
   return ISSUE_KEY.test(key) ? key : null;
 }
 
+function blastIssueKeyFrom(args: Readonly<Record<string, unknown>>): string | null {
+  const direct = issueKeyFrom(args);
+  if (direct !== null) {
+    return direct;
+  }
+  const raw =
+    typeof args.startId === "string"
+      ? args.startId
+      : typeof args.entityId === "string"
+        ? args.entityId
+        : null;
+  if (raw === null) {
+    return null;
+  }
+  const match = /^(?:jira:|work:)?([A-Z][A-Z0-9_]+-\d+)$/i.exec(raw.trim());
+  return match ? match[1]!.toUpperCase() : null;
+}
+
 export interface RovoHydrationInput {
   issueKey: string;
   cloudId: string;
@@ -92,6 +133,10 @@ export interface RovoActionDeps {
   /** Injectable for tests; the real check is one `asUser` read. */
   asUserCheck?: () => Promise<boolean>;
   loadCodeIndex?: (cloudId: string) => Promise<StoredCodeIndex | null>;
+  loadDiscovery?: (
+    input: RovoHydrationInput,
+    deps?: DiscoveryDeps,
+  ) => Promise<DiscoveryResponse>;
   saveSyncProposal?: (cloudId: string, proposal: ImplementationSyncProposal) => Promise<{ ok: boolean }>;
   readComments?: (issueKey: string) => Promise<CommentReadResult>;
   promoteComment?: (input: PromoteCommentInput) => Promise<ConfluenceWriterResult>;
@@ -445,8 +490,24 @@ export async function handleRovoAction(
 
   let toolArgs: Readonly<Record<string, unknown>> = args;
   let hydrated: HydratedIssueContext | null = null;
+  const isBlastTool = tool === "analyze-blast-radius" || tool === "get-blast-radius";
+  const effectiveTool = tool === "get-blast-radius" ? "analyze-blast-radius" : tool;
 
-  const issueKey = issueKeyFrom(args);
+  if (isBlastTool) {
+    const rawStart =
+      typeof args.startId === "string"
+        ? args.startId
+        : typeof args.entityId === "string"
+          ? args.entityId
+          : null;
+    if (rawStart !== null) {
+      toolArgs = { ...args, startId: normalizeBlastEntityId(rawStart) };
+    }
+  }
+
+  const issueKey =
+    issueKeyFrom(args) ??
+    (isBlastTool && !Array.isArray(args.edges) ? blastIssueKeyFrom(args) : null);
   if (tool === "propose-implementation-sync" && issueKey === null) {
     return { ok: false, tool, reason: "INVALID_INPUT" };
   }
@@ -504,11 +565,55 @@ export async function handleRovoAction(
         sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
         sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
       }));
+      let discoveredSources: Array<{
+        sourceId: string;
+        title: string;
+        score: number;
+        matchedTerms: string[];
+        evidenceIds: string[];
+        url: string;
+      }> = [];
+      let crossDocContradictions: Array<{
+        id: string;
+        subject: string;
+        sourceA: { sourceId: string; blockHash: string };
+        sourceB: { sourceId: string; blockHash: string };
+      }> = [];
+      try {
+        const discoveryResp = await (deps.loadDiscovery ?? loadDiscovery)(
+          { issueKey, cloudId, accountId: accountId ?? null, nowIso },
+          { hydrate: async () => hydrated! },
+        );
+        discoveredSources = discoveryResp.discovery.map((m) => ({
+          sourceId: m.sourceId,
+          title: m.title,
+          score: m.score,
+          matchedTerms: [...m.matchedTerms],
+          evidenceIds: m.evidence.map((e) => `${e.sourceId}#${e.blockHash}`),
+          url: m.url,
+        }));
+        const discoveredSet = new Set(discoveredSources.map((d) => d.sourceId));
+        crossDocContradictions = discoveryResp.contradictions
+          .filter(
+            (c) =>
+              discoveredSet.has(c.sourceA.sourceId) ||
+              discoveredSet.has(c.sourceB.sourceId),
+          )
+          .map((c) => ({
+            id: c.id,
+            subject: c.subject,
+            sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
+            sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
+          }));
+      } catch {
+        discoveredSources = [];
+        crossDocContradictions = [];
+      }
       const briefPayload = hydratedPayload("get-issue-context-brief", hydrated, args) ?? {};
       if (tool === "get-agent-handoff-package") {
         let codeMatches: ReturnType<typeof relatedCodeModules> | undefined;
         try {
-          const stored = await loadCodeIndex(cloudId);
+          const stored = await (deps.loadCodeIndex ?? loadCodeIndex)(cloudId);
           if (stored !== null) {
             const texts = [
               hydrated.response.issue?.summary ?? "",
@@ -524,13 +629,15 @@ export async function handleRovoAction(
           summary: hydrated.response.issue.summary ?? hydrated.issue?.title ?? "",
           requirements: briefPayload.sections ?? [],
           contradictions,
+          discoveredSources,
+          crossDocContradictions,
           codeMatches,
           profile: hydrated.profile ?? null,
           preFlight: hydrated.response.preFlight ?? null,
         };
       } else {
         const base = hydratedPayload(tool, hydrated, args) ?? args;
-        toolArgs = { ...base, contradictions };
+        toolArgs = { ...base, contradictions, discoveredSources, crossDocContradictions };
       }
     } else if (tool === "propose-implementation-sync") {
       const summary =
@@ -600,7 +707,7 @@ export async function handleRovoAction(
     asUserCheck: deps.asUserCheck ?? asUserReadOk,
     allowedCloudId: cloudId,
   });
-  const outcome = await toolkit.invoke(tool, toolArgs, {
+  const outcome = await toolkit.invoke(effectiveTool, toolArgs, {
     cloudId,
     ...(accountId === undefined ? {} : { accountId }),
   });

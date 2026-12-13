@@ -32,6 +32,22 @@ export interface BriefSectionInput {
   evidence: ReadonlyArray<{ sourceId: string; blockHash: string }>;
 }
 
+export interface BriefContradiction {
+  id: string;
+  subject: string;
+  sourceA: { sourceId: string; blockHash: string };
+  sourceB: { sourceId: string; blockHash: string };
+}
+
+export interface BriefDiscoveredSource {
+  sourceId: string;
+  title: string;
+  score: number;
+  matchedTerms: string[];
+  evidenceIds: string[];
+  url: string;
+}
+
 export interface BriefInput {
   gaps: ContextGap[];
   verifiedEvidenceIds: ReadonlySet<string>;
@@ -44,12 +60,11 @@ export interface BriefInput {
   /** P1: indexed modules that match this requirement. */
   codeMatches?: CodeMatch[];
   /** P2: verified contradictions to surface in the brief. */
-  contradictions?: readonly {
-    id: string;
-    subject: string;
-    sourceA: { sourceId: string; blockHash: string };
-    sourceB: { sourceId: string; blockHash: string };
-  }[];
+  contradictions?: readonly BriefContradiction[];
+  /** Unlinked `asUser()`-verified pages discovered via BM25. */
+  discoveredSources?: readonly BriefDiscoveredSource[];
+  /** Cross-document contradictions involving discovered/unlinked pages. */
+  crossDocContradictions?: readonly BriefContradiction[];
 }
 export interface SynthesizedBrief {
   title: string; summary: string; bullets: Array<{ text: string; evidenceIds: string[] }>;
@@ -57,12 +72,11 @@ export interface SynthesizedBrief {
   /** P1: the practical view for this profile, or null without a profile. */
   profileView?: ProfileView | null;
   /** P2: verified contradictions surfaced in this brief. */
-  contradictions?: readonly {
-    id: string;
-    subject: string;
-    sourceA: { sourceId: string; blockHash: string };
-    sourceB: { sourceId: string; blockHash: string };
-  }[];
+  contradictions?: readonly BriefContradiction[];
+  /** Unlinked `asUser()`-verified pages discovered via BM25. */
+  discoveredSources?: readonly BriefDiscoveredSource[];
+  /** Cross-document contradictions involving discovered/unlinked pages. */
+  crossDocContradictions?: readonly BriefContradiction[];
 }
 
 export interface Obligation {
@@ -176,6 +190,8 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
       input.verifiedEvidenceIds.has(`${c.sourceA.sourceId}#${c.sourceA.blockHash}`) &&
       input.verifiedEvidenceIds.has(`${c.sourceB.sourceId}#${c.sourceB.blockHash}`),
     );
+    const discoveredSourcesOut = input.discoveredSources ?? [];
+    const crossDocContradictionsOut = input.crossDocContradictions ?? [];
     return {
       title: `Context for ${role} (${focus})`,
       summary: `${intro} Readiness was not changed by this brief.`,
@@ -186,6 +202,8 @@ export const DeterministicBriefSynthesizer: IntelligenceAdapter = {
       
       profileView,
       ...(contradictionsOut.length ? { contradictions: contradictionsOut } : {}),
+      ...(discoveredSourcesOut.length ? { discoveredSources: discoveredSourcesOut } : {}),
+      ...(crossDocContradictionsOut.length ? { crossDocContradictions: crossDocContradictionsOut } : {}),
     };
   },
 };

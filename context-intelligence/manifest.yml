@@ -284,6 +284,81 @@ modules:
         outputType: OBJECT
         outputDomain: context
 
+    - key: sync-issue-acceptance-criteria
+      function: ci-rovo-action
+      name: Sync issue acceptance criteria
+      description: Updates only the Acceptance Criteria ADF section of a Jira issue from verified requirements while preserving the rest of the description. Needs explicit user approval and an operation key.
+      actionVerb: UPDATE
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key to update, for example PROJ-42.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        criteria:
+          title: Acceptance criteria
+          description: Newline-separated acceptance criteria lines derived from verified requirements.
+          type: string
+        evidenceIds:
+          title: Evidence ids
+          description: Comma-separated verified evidence ids (sourceId#blockHash).
+          type: string
+      outputs:
+        sync:
+          description: Update result with before/after diff preview, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: sync
+        outputType: OBJECT
+        outputDomain: context
+    - key: apply-confluence-section-patch
+      function: ci-rovo-action
+      name: Apply Confluence section patch
+      description: Patches one verified block inside a Confluence page storage body, incrementing version.number without overwriting other sections. Needs explicit user approval and an operation key.
+      actionVerb: UPDATE
+      inputs:
+        pageId:
+          title: Page id
+          description: Numeric Confluence page id, for example 4653057.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        targetBlockHash:
+          title: Target block hash
+          description: 16-char hex block hash to replace inside the page.
+          type: string
+        replacementText:
+          title: Replacement text
+          description: Plain text to replace the target block content.
+          type: string
+        evidenceIds:
+          title: Evidence ids
+          description: Comma-separated verified evidence ids (sourceId#blockHash).
+          type: string
+      outputs:
+        patch:
+          description: Patch result with new version number and diff preview, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: patch
+        outputType: OBJECT
+        outputDomain: content
+
     - key: get-agent-handoff-package
       function: ci-rovo-action
       name: Get agent handoff package
@@ -326,6 +401,8 @@ modules:
         - create-guided-subtask
         - publish-context-brief
         - link-discovered-source
+        - sync-issue-acceptance-criteria
+        - apply-confluence-section-patch
         - get-agent-handoff-package
   rovo:mcp:
     - key: ci-mcp-server
@@ -338,6 +415,8 @@ modules:
         - create-guided-subtask
         - publish-context-brief
         - link-discovered-source
+        - sync-issue-acceptance-criteria
+        - apply-confluence-section-patch
         - get-agent-handoff-package
 
 resources:
@@ -358,10 +437,9 @@ resources:
 #   before it runs any tool, so a revoked permission stops the call.
 # - storage:app: source records, graph, gaps, signals, impacts and audit rows.
 # No search scope: the app never searches or lists pages.
-# L8: write:jira-work is the only write scope. It lets the three approved
-# remediation actions create a subtask, a remote link or a comment, always
-# asUser and only after an explicit approval. forge lint raises
-# MAJOR_VERSION_RULE for this scope; that change is intended and approved.
+# L8/P3: write:jira-work and write:page:confluence let approved remediation
+# actions update Jira/Confluence always asUser() and only after explicit
+# approval. forge lint raises MAJOR_VERSION_RULE for scope additions.
 permissions:
   scopes:
     - read:jira-work
@@ -369,4 +447,5 @@ permissions:
     - read:confluence-content.summary
     - read:page:confluence
     - write:jira-work
+    - write:page:confluence
     - storage:app

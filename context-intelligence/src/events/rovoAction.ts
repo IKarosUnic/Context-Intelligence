@@ -20,6 +20,8 @@ import { createRovoToolkit, type RovoInvocationOutcome } from "../rovo/mcp";
 import { hydratedPayload } from "../rovo/hydrate";
 import { loadIssueContextDetailed } from "../adapters/forgeContext";
 import { applyRemediation } from "../adapters/remediation";
+import { syncIssueAcceptanceCriteria } from "../adapters/jiraWriter";
+import { applyConfluenceSectionPatch } from "../adapters/confluenceWriter";
 import {
   contextBriefNote,
   guidedSubtaskDraft,
@@ -90,6 +92,8 @@ const WRITE_TOOLS: Record<string, RemediationKind> = {
   "create-remediation-subtask": "createSubtask",
   "post-context-impact-note": "postNote",
   "link-discovered-source": "linkSource",
+  "sync-issue-acceptance-criteria": "syncAcceptanceCriteria",
+  "apply-confluence-section-patch": "patchConfluenceSection",
 };
 
 export type RovoActionOutcome =
@@ -166,9 +170,80 @@ export async function handleRovoAction(
         ? payloadContext.accountId
         : undefined;
 
-  // L8: a write runs only when the caller approved it and named the issue.
+  // L8: a write runs only when the caller approved it and named the issue/page.
   // No hydration, no read, no side effect before both checks pass.
   const writeKind = WRITE_TOOLS[tool];
+  if (writeKind === "syncAcceptanceCriteria") {
+    const writeIssueKey = issueKeyFrom(args);
+    if (writeIssueKey === null) {
+      return { ok: false, tool, reason: "INVALID_INPUT" };
+    }
+    if (args["approved"] !== true) {
+      return { ok: false, tool, reason: "NOT_APPROVED" };
+    }
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    const rawCriteria = typeof args["criteria"] === "string" ? args["criteria"] : "";
+    const criteria = rawCriteria.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+    const rawEvidence = typeof args["evidenceIds"] === "string" ? args["evidenceIds"] : "";
+    const evidenceIds = rawEvidence.split(",").map((id) => id.trim()).filter((id) => id.length > 0);
+    const operationKey =
+      typeof args["operationKey"] === "string" && args["operationKey"].length > 0
+        ? args["operationKey"]
+        : operationKeyFor("syncAcceptanceCriteria", writeIssueKey, criteria);
+    const outcome = await syncIssueAcceptanceCriteria({
+      issueKey: writeIssueKey,
+      operationKey,
+      approved: true,
+      criteria,
+      evidenceIds,
+      cloudId,
+      accountId: accountId ?? null,
+      nowIso,
+    });
+    if (!outcome.ok) {
+      return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
+    }
+    return {
+      ok: true,
+      invocation: { tool, readOnly: false, asUser: true, cloudId, result: outcome },
+    };
+  }
+  if (writeKind === "patchConfluenceSection") {
+    const pageId = typeof args["pageId"] === "string" ? args["pageId"].trim() : "";
+    if (!/^\d+$/.test(pageId)) {
+      return { ok: false, tool, reason: "INVALID_INPUT" };
+    }
+    if (args["approved"] !== true) {
+      return { ok: false, tool, reason: "NOT_APPROVED" };
+    }
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    const targetBlockHash = typeof args["targetBlockHash"] === "string" ? args["targetBlockHash"].trim() : "";
+    const replacementText = typeof args["replacementText"] === "string" ? args["replacementText"].trim() : "";
+    const rawEvidence = typeof args["evidenceIds"] === "string" ? args["evidenceIds"] : "";
+    const evidenceIds = rawEvidence.split(",").map((id) => id.trim()).filter((id) => id.length > 0);
+    const operationKey =
+      typeof args["operationKey"] === "string" && args["operationKey"].length > 0
+        ? args["operationKey"]
+        : operationKeyFor("patchConfluenceSection", `PAGE-${pageId}`, [targetBlockHash, replacementText]);
+    const outcome = await applyConfluenceSectionPatch({
+      pageId,
+      operationKey,
+      approved: true,
+      targetBlockHash,
+      replacementText,
+      evidenceIds,
+      cloudId,
+      accountId: accountId ?? null,
+      nowIso,
+    });
+    if (!outcome.ok) {
+      return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
+    }
+    return {
+      ok: true,
+      invocation: { tool, readOnly: false, asUser: true, cloudId, result: outcome },
+    };
+  }
   if (writeKind !== undefined) {
     const writeIssueKey = issueKeyFrom(args);
     if (writeIssueKey === null) {

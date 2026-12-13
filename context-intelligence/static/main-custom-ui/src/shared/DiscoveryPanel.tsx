@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  applyConfluenceSectionPatch,
   applyRemediation,
   fetchDiscovery,
+  previewConfluenceSectionPatch,
   previewRemediation,
   type ContradictionView,
+  type DirectEditResultView,
   type DiscoveryView,
 } from "./context";
 
@@ -31,6 +34,14 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState<"hidden" | "contradictions">("hidden");
   const [pending, setPending] = useState<Pending | null>(null);
+  const [patchPending, setPatchPending] = useState<{
+    pageId: string;
+    operationKey: string;
+    targetBlockHash: string;
+    replacementText: string;
+    evidenceIds: string[];
+    result: DirectEditResultView;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
@@ -145,6 +156,72 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
       operationKey: opKey("postNote", issueKey, note),
       note,
     });
+  };
+
+  const askPatchConfluence = async (contradiction: ContradictionView) => {
+    const pageId = /^page:(\d+)$/.exec(contradiction.sourceB.sourceId)?.[1];
+    if (!pageId) return;
+    const operationKey = opKey("patchPage", issueKey, `${pageId}:${contradiction.sourceB.blockHash}`);
+    const evidenceIds = [
+      `${contradiction.sourceA.sourceId}#${contradiction.sourceA.blockHash}`,
+      `${contradiction.sourceB.sourceId}#${contradiction.sourceB.blockHash}`,
+    ];
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await previewConfluenceSectionPatch({
+        pageId,
+        operationKey,
+        targetBlockHash: contradiction.sourceB.blockHash,
+        replacementText: contradiction.sourceA.text,
+        evidenceIds,
+      });
+      if (!result.ok) {
+        setMessage(`Patch preview refused: ${result.reason ?? "READ_FAILED"}.`);
+        setPatchPending(null);
+        return;
+      }
+      setPatchPending({
+        pageId,
+        operationKey,
+        targetBlockHash: contradiction.sourceB.blockHash,
+        replacementText: contradiction.sourceA.text,
+        evidenceIds,
+        result,
+      });
+    } catch {
+      setMessage("The Confluence patch preview failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmPatch = async () => {
+    if (!patchPending) return;
+    setBusy(true);
+    try {
+      const res = await applyConfluenceSectionPatch({
+        pageId: patchPending.pageId,
+        operationKey: patchPending.operationKey,
+        targetBlockHash: patchPending.targetBlockHash,
+        replacementText: patchPending.replacementText,
+        evidenceIds: patchPending.evidenceIds,
+        approved: true,
+      });
+      setMessage(
+        res.ok
+          ? res.idempotent
+            ? "This Confluence patch was already applied."
+            : `Confluence page:${patchPending.pageId} updated to v${res.versionNumber ?? "?"}.`
+          : `Patch refused: ${res.reason ?? "WRITE_FAILED"}.`,
+      );
+      setPatchPending(null);
+      if (res.ok) setReloadKey((v) => v + 1);
+    } catch {
+      setMessage("The Confluence patch failed.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -278,10 +355,64 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                     >
                       Post impact note…
                     </button>
+                    {/^page:\d+$/.test(hit.sourceB.sourceId) && (
+                      <button
+                        type="button"
+                        style={styles.button}
+                        disabled={busy}
+                        onClick={() => void askPatchConfluence(hit)}
+                      >
+                        Patch Source B to match A…
+                      </button>
+                    )}
                   </div>
                 </article>
               ))}
             </>
+          )}
+
+          {patchPending && (
+            <div style={styles.preview} aria-label="Confluence patch preview">
+              <strong style={styles.title}>Confluence patch preview — nothing sent yet</strong>
+              {patchPending.result.diffSegments ? (
+                <div style={{ fontSize: 11, lineHeight: 1.5, margin: "6px 0", whiteSpace: "pre-wrap" }}>
+                  {patchPending.result.diffSegments.map((seg, i) => (
+                    <span
+                      key={i}
+                      style={
+                        seg.status === "added"
+                          ? { background: "#E3FCEF", color: "#006644" }
+                          : seg.status === "removed"
+                            ? { background: "#FFEBE6", color: "#BF2600", textDecoration: "line-through" }
+                            : undefined
+                      }
+                    >
+                      {seg.value}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <pre style={styles.pre}>{patchPending.result.preview}</pre>
+              )}
+              <div style={styles.row}>
+                <button
+                  type="button"
+                  style={styles.confirm}
+                  disabled={busy}
+                  onClick={() => void confirmPatch()}
+                >
+                  Confirm &amp; patch page
+                </button>
+                <button
+                  type="button"
+                  style={styles.button}
+                  disabled={busy}
+                  onClick={() => setPatchPending(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
           )}
 
           {pending && (

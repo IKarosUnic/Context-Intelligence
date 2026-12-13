@@ -6,12 +6,16 @@ import {
   buildContextDiagramFromIssue,
   buildGuidedWorkflowSteps,
 } from "./exportContextDiagram";
+import { generatePrBrief } from "../../../../src/core/prBrief";
 import {
+  applyAcceptanceCriteriaSync,
   currentIssueKey,
   fetchHumanProfile,
   fetchIssueContext,
   fetchRecoveryStatus,
+  previewAcceptanceCriteriaSync,
   saveHumanProfile,
+  type DirectEditResultView,
   type GapView,
   type IssueContextView,
   type RecoveryStatusView,
@@ -58,6 +62,16 @@ export function ContextPanel() {
   const [fam, setFam] = useState("working");
   const [density, setDensity] = useState("brief-first");
   const [profileOn, setProfileOn] = useState(true);
+  const [prBriefPreview, setPrBriefPreview] = useState<string | null>(null);
+  const [prBriefStatus, setPrBriefStatus] = useState<string | null>(null);
+  const [acPending, setAcPending] = useState<{
+    criteria: string[];
+    evidenceIds: string[];
+    operationKey: string;
+    result: DirectEditResultView;
+  } | null>(null);
+  const [acMessage, setAcMessage] = useState<string | null>(null);
+  const [acBusy, setAcBusy] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -173,6 +187,124 @@ export function ContextPanel() {
     [role, fam, density, profileOn, checkAgain],
   );
 
+  const handleCopyPrBrief = useCallback(() => {
+    if (!data || !data.issue) return;
+    const requirements = data.gaps.map((g) => ({
+      label:
+        g.section && g.section.headingPath.length > 0
+          ? g.section.headingPath.join(" / ")
+          : g.explanation,
+      evidenceIds: [
+        ...(g.blockEvidenceIds ?? []),
+        ...g.evidence.map((e) => e.sourceId),
+      ].slice(0, 5),
+      ...(g.section?.changeKind ? { changeKind: g.section.changeKind } : {}),
+    }));
+    const driftIds = Array.isArray(data.temporalDrift)
+      ? data.temporalDrift
+          .map((d) =>
+            d && typeof d === "object" && "documentId" in d
+              ? String((d as { documentId: unknown }).documentId)
+              : "",
+          )
+          .filter((s) => s.length > 0)
+      : [];
+    const brief = generatePrBrief({
+      issueKey: data.issue.key,
+      summary: data.issue.summary,
+      checkedAt: data.checkedAt,
+      role,
+      familiarity: fam,
+      requirements,
+      temporalDrift: driftIds,
+      codeMatches: data.codeMatches ?? [],
+      suppressedCount: data.suppressedEvidenceCount,
+    });
+    setPrBriefPreview(brief);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(brief)
+        .then(() => setPrBriefStatus("PR Brief copiado al portapapeles."))
+        .catch(() => setPrBriefStatus("PR Brief listo abajo para copiar manualmente."));
+    } else {
+      setPrBriefStatus("PR Brief listo abajo para copiar manualmente.");
+    }
+  }, [data, role, fam]);
+
+  const handlePreviewAcSync = useCallback(async () => {
+    if (!data?.issue) return;
+    const criteria = data.gaps
+      .filter((g) => g.section?.changeKind === "requirementChanged" || g.gapType === "outdatedDocument")
+      .map((g) => {
+        const sec =
+          g.section && g.section.headingPath.length > 0
+            ? `[${g.section.headingPath.join(" / ")}] `
+            : "";
+        return `${sec}${g.explanation}`.slice(0, 300);
+      })
+      .slice(0, 10);
+    if (criteria.length === 0) {
+      setAcMessage("No hay requisitos verificados pendientes para sincronizar.");
+      return;
+    }
+    const evidenceIds = [
+      ...new Set(
+        data.gaps.flatMap((g) => [
+          ...(g.blockEvidenceIds ?? []),
+          ...g.evidence.map((e) => e.sourceId),
+        ]),
+      ),
+    ].slice(0, 10);
+    const operationKey = `rm:syncAC:${data.issue.key}:${data.checkedAt.replace(/[^0-9]/g, "").slice(0, 14)}`;
+    setAcBusy(true);
+    setAcMessage(null);
+    try {
+      const result = await previewAcceptanceCriteriaSync({
+        issueKey: data.issue.key,
+        operationKey,
+        criteria,
+        evidenceIds,
+      });
+      if (!result.ok) {
+        setAcMessage(`Preview rechazado: ${result.reason ?? "READ_FAILED"}.`);
+        setAcPending(null);
+        return;
+      }
+      setAcPending({ criteria, evidenceIds, operationKey, result });
+    } catch {
+      setAcMessage("No se pudo generar la vista previa de Acceptance Criteria.");
+    } finally {
+      setAcBusy(false);
+    }
+  }, [data]);
+
+  const handleConfirmAcSync = useCallback(async () => {
+    if (!data?.issue || !acPending) return;
+    setAcBusy(true);
+    try {
+      const res = await applyAcceptanceCriteriaSync({
+        issueKey: data.issue.key,
+        operationKey: acPending.operationKey,
+        criteria: acPending.criteria,
+        evidenceIds: acPending.evidenceIds,
+        approved: true,
+      });
+      setAcMessage(
+        res.ok
+          ? res.idempotent
+            ? "Esta sincronización ya se había aplicado."
+            : "Acceptance Criteria actualizado en Jira."
+          : `Error: ${res.reason ?? "WRITE_FAILED"}.`,
+      );
+      setAcPending(null);
+      if (res.ok) checkAgain();
+    } catch {
+      setAcMessage("No se pudo actualizar la descripción en Jira.");
+    } finally {
+      setAcBusy(false);
+    }
+  }, [data, acPending, checkAgain]);
+
   return (
     <main style={styles.page}>
       <h1 style={styles.h1}>Context Intelligence</h1>
@@ -259,9 +391,96 @@ export function ContextPanel() {
                 ? ` · Recovery queue: ${recovery.dlqPending} pending, ${recovery.dlqExhausted} exhausted.`
                 : "."}
             </p>
-            <button type="button" style={styles.button} onClick={checkAgain}>
-              Check again
-            </button>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+              <button type="button" style={styles.button} onClick={checkAgain}>
+                Check again
+              </button>
+              <button type="button" style={styles.button} onClick={handleCopyPrBrief}>
+                Copiar PR Brief
+              </button>
+              <button
+                type="button"
+                style={styles.button}
+                disabled={acBusy || data.gaps.length === 0}
+                onClick={() => void handlePreviewAcSync()}
+              >
+                Sync Acceptance Criteria…
+              </button>
+            </div>
+            {prBriefStatus && <p style={styles.note}>{prBriefStatus}</p>}
+            {prBriefPreview && (
+              <pre
+                aria-label="PR Brief preview"
+                style={{
+                  fontSize: 11,
+                  whiteSpace: "pre-wrap",
+                  background: "#F4F5F7",
+                  border: "1px solid #DFE1E6",
+                  borderRadius: 6,
+                  padding: 8,
+                  marginTop: 8,
+                  maxHeight: 200,
+                  overflow: "auto",
+                }}
+              >
+                {prBriefPreview}
+              </pre>
+            )}
+            {acPending && (
+              <div
+                aria-label="Acceptance criteria diff preview"
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  border: "1px solid #FFAB00",
+                  borderRadius: 6,
+                  background: "#FFFAE6",
+                }}
+              >
+                <strong style={{ fontSize: 12, color: "#172B4D" }}>
+                  Vista previa — Acceptance Criteria (nada enviado aún)
+                </strong>
+                {acPending.result.diffSegments ? (
+                  <div style={{ fontSize: 11, lineHeight: 1.5, marginTop: 6, whiteSpace: "pre-wrap" }}>
+                    {acPending.result.diffSegments.map((seg, i) => (
+                      <span
+                        key={i}
+                        style={
+                          seg.status === "added"
+                            ? { background: "#E3FCEF", color: "#006644" }
+                            : seg.status === "removed"
+                              ? { background: "#FFEBE6", color: "#BF2600", textDecoration: "line-through" }
+                              : undefined
+                        }
+                      >
+                        {seg.value}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <pre style={{ fontSize: 11, whiteSpace: "pre-wrap" }}>{acPending.result.preview}</pre>
+                )}
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  <button
+                    type="button"
+                    disabled={acBusy}
+                    onClick={() => void handleConfirmAcSync()}
+                    style={{
+                      ...styles.button,
+                      background: "#0052CC",
+                      color: "#FFFFFF",
+                      borderColor: "#0052CC",
+                    }}
+                  >
+                    Confirmar y actualizar Jira
+                  </button>
+                  <button type="button" style={styles.button} disabled={acBusy} onClick={() => setAcPending(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+            {acMessage && <p style={styles.warn}>{acMessage}</p>}
           </section>
 
           <CausalTracer

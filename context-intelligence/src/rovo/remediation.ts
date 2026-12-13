@@ -10,8 +10,15 @@
  */
 
 import { sha256Hex } from "../core/sha256";
+import { adfToText } from "../core/adf";
+import { diffBlockText, type TextDiffSegment } from "../core/adfDiff";
 
-export type RemediationKind = "createSubtask" | "linkSource" | "postNote";
+export type RemediationKind =
+  | "createSubtask"
+  | "linkSource"
+  | "postNote"
+  | "syncAcceptanceCriteria"
+  | "patchConfluenceSection";
 
 export interface RemediationInput {
   kind: string;
@@ -325,4 +332,204 @@ export function contextBriefNote(input: {
 export function evidenceLine(evidenceIds: readonly string[]): string {
   const clean = evidenceIds.filter((id) => id.length > 0 && id.length <= 200).slice(0, 10);
   return clean.length === 0 ? "Evidence: none recorded." : `Evidence: ${clean.join(", ")}.`;
+}
+
+export interface MergedAcceptanceCriteria {
+  beforeText: string;
+  afterText: string;
+  updatedAdf: Record<string, unknown>;
+}
+
+/**
+ * Merge an updated `Acceptance Criteria` heading section into an existing Jira
+ * ADF description, preserving all other top-level nodes verbatim.
+ */
+export function mergeAcceptanceCriteriaAdf(
+  existingDescription: unknown,
+  criteriaLines: readonly string[],
+  evidenceIds: readonly string[],
+): MergedAcceptanceCriteria {
+  const isDoc =
+    existingDescription !== null &&
+    typeof existingDescription === "object" &&
+    (existingDescription as { type?: unknown }).type === "doc" &&
+    Array.isArray((existingDescription as { content?: unknown }).content);
+
+  const existingContent: Array<Record<string, unknown>> = isDoc
+    ? ((existingDescription as { content: unknown[] }).content.filter(
+        (node): node is Record<string, unknown> => node !== null && typeof node === "object",
+      ) as Array<Record<string, unknown>>)
+    : typeof existingDescription === "string" && existingDescription.trim().length > 0
+      ? [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: existingDescription.trim() }],
+          },
+        ]
+      : [];
+
+  const beforeText = isDoc
+    ? adfToText(existingDescription)
+    : typeof existingDescription === "string"
+      ? existingDescription.trim()
+      : "";
+
+  const headingIdx = existingContent.findIndex((node) => {
+    if (node["type"] !== "heading") return false;
+    return /^acceptance criteria\b/i.test(adfToText(node).trim());
+  });
+
+  const cleanCriteria = criteriaLines.map((l) => l.trim()).filter((l) => l.length > 0).slice(0, 30);
+  const newSection: Array<Record<string, unknown>> = [
+    {
+      type: "heading",
+      attrs: { level: 2 },
+      content: [{ type: "text", text: "Acceptance Criteria" }],
+    },
+    {
+      type: "bulletList",
+      content: cleanCriteria.map((line) => ({
+        type: "listItem",
+        content: [
+          {
+            type: "paragraph",
+            content: [{ type: "text", text: line }],
+          },
+        ],
+      })),
+    },
+    {
+      type: "paragraph",
+      content: [
+        {
+          type: "text",
+          text: evidenceLine(evidenceIds),
+        },
+      ],
+    },
+  ];
+
+  let mergedContent: Array<Record<string, unknown>>;
+  if (headingIdx >= 0) {
+    const startNode = existingContent[headingIdx]!;
+    const startAttrs =
+      startNode["attrs"] !== null && typeof startNode["attrs"] === "object"
+        ? (startNode["attrs"] as { level?: unknown })
+        : {};
+    const startLevel = typeof startAttrs.level === "number" ? startAttrs.level : 2;
+    let endIdx = existingContent.length;
+    for (let i = headingIdx + 1; i < existingContent.length; i += 1) {
+      const node = existingContent[i]!;
+      if (node["type"] === "heading") {
+        const attrs =
+          node["attrs"] !== null && typeof node["attrs"] === "object"
+            ? (node["attrs"] as { level?: unknown })
+            : {};
+        const level = typeof attrs.level === "number" ? attrs.level : 1;
+        if (level <= startLevel) {
+          endIdx = i;
+          break;
+        }
+      }
+    }
+    mergedContent = [
+      ...existingContent.slice(0, headingIdx),
+      ...newSection,
+      ...existingContent.slice(endIdx),
+    ];
+  } else {
+    mergedContent = [...existingContent, ...newSection];
+  }
+
+  const updatedAdf: Record<string, unknown> = {
+    type: "doc",
+    version: 1,
+    content: mergedContent,
+  };
+  const afterText = adfToText(updatedAdf);
+  return { beforeText, afterText, updatedAdf };
+}
+
+export interface AcceptanceCriteriaSyncInput {
+  issueKey: string;
+  operationKey: string;
+  approved: boolean;
+  existingDescription: unknown;
+  criteria: readonly string[];
+  evidenceIds: readonly string[];
+}
+
+export interface AcceptanceCriteriaSyncPlan {
+  kind: "syncAcceptanceCriteria";
+  issueKey: string;
+  operationKey: string;
+  beforeText: string;
+  afterText: string;
+  diffMode: "words" | "lines";
+  diffSegments: TextDiffSegment[];
+  preview: string;
+  payload: {
+    method: "PUT";
+    path: string;
+    body: { fields: { description: Record<string, unknown> } };
+  };
+}
+
+export type AcceptanceCriteriaPlanResult =
+  | { ok: true; plan: AcceptanceCriteriaSyncPlan }
+  | { ok: false; reason: "NOT_APPROVED" | "INVALID_INPUT" };
+
+export function planAcceptanceCriteriaSync(
+  input: AcceptanceCriteriaSyncInput,
+): AcceptanceCriteriaPlanResult {
+  if (input.approved !== true) {
+    return { ok: false, reason: "NOT_APPROVED" };
+  }
+  const issueKey = typeof input.issueKey === "string" ? input.issueKey.trim().toUpperCase() : "";
+  if (!ISSUE_KEY.test(issueKey)) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+  if (typeof input.operationKey !== "string" || !OPERATION_KEY.test(input.operationKey)) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+  const cleanCriteria = input.criteria.map((c) => c.trim()).filter((c) => c.length > 0);
+  if (cleanCriteria.length === 0) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+  const merged = mergeAcceptanceCriteriaAdf(
+    input.existingDescription,
+    cleanCriteria,
+    input.evidenceIds,
+  );
+  const diff = diffBlockText(merged.beforeText, merged.afterText);
+  const previewLines = [
+    `Sync Acceptance Criteria on ${issueKey}`,
+    `Evidence: ${input.evidenceIds.join(", ") || "none recorded"}`,
+    "--- Before ---",
+    merged.beforeText || "(empty)",
+    "--- After ---",
+    merged.afterText,
+  ];
+  return {
+    ok: true,
+    plan: {
+      kind: "syncAcceptanceCriteria",
+      issueKey,
+      operationKey: input.operationKey,
+      beforeText: merged.beforeText,
+      afterText: merged.afterText,
+      diffMode: diff.mode,
+      diffSegments: diff.segments,
+      preview: previewLines.join("\n").slice(0, MAX_NOTE),
+      payload: {
+        method: "PUT",
+        path: `/rest/api/3/issue/${issueKey}`,
+        body: {
+          fields: {
+            description: merged.updatedAdf,
+          },
+        },
+      },
+    },
+  };
 }

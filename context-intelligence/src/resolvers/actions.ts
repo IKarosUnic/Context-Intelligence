@@ -9,6 +9,16 @@ import type Resolver from "@forge/resolver";
 import { sanitizeIssueKey } from "../shared/status";
 import { loadDiscovery, type DiscoveryResponse } from "../adapters/discoveryContext";
 import { applyRemediation, previewRemediation, type RemediationResult } from "../adapters/remediation";
+import {
+  previewIssueAcceptanceCriteria,
+  syncIssueAcceptanceCriteria,
+  type JiraWriterResult,
+} from "../adapters/jiraWriter";
+import {
+  applyConfluenceSectionPatch,
+  previewConfluenceSectionPatch,
+  type ConfluenceWriterResult,
+} from "../adapters/confluenceWriter";
 import { saveCodeIndex, type SaveCodeIndexResult } from "../adapters/codeIndex";
 import type { RemediationInput } from "../rovo/remediation";
 import { applyTeamRadar, type TeamRoleView, type TeamRadarSummary, type TeamRadarTask, type TeamGivenContext } from "../core/teamRadar";
@@ -110,6 +120,82 @@ export function registerActions(resolver: Resolver): void {
     }
     return applyRemediation({
       ...remediationInput(req.payload ?? {}, issueKey),
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
+  // P3: assisted direct editing (Jira Acceptance Criteria & Confluence block patch)
+  resolver.define("previewAcceptanceCriteriaSync", async (req: ActionRequest): Promise<JiraWriterResult> => {
+    const issueKey = sanitizeIssueKey(req.payload?.["issueKey"]);
+    if (issueKey === null) return { ok: false, reason: "INVALID_INPUT" };
+    const criteria = Array.isArray(req.payload?.["criteria"])
+      ? req.payload["criteria"].filter((x): x is string => typeof x === "string")
+      : typeof req.payload?.["criteria"] === "string"
+        ? req.payload["criteria"].split(/\r?\n/)
+        : [];
+    const evidenceIds = Array.isArray(req.payload?.["evidenceIds"])
+      ? req.payload["evidenceIds"].filter((x): x is string => typeof x === "string")
+      : [];
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    return previewIssueAcceptanceCriteria({ issueKey, operationKey, criteria, evidenceIds });
+  });
+
+  resolver.define("applyAcceptanceCriteriaSync", async (req: ActionRequest): Promise<JiraWriterResult> => {
+    const issueKey = sanitizeIssueKey(req.payload?.["issueKey"]);
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    if (issueKey === null) return { ok: false, reason: "INVALID_INPUT" };
+    const criteria = Array.isArray(req.payload?.["criteria"])
+      ? req.payload["criteria"].filter((x): x is string => typeof x === "string")
+      : typeof req.payload?.["criteria"] === "string"
+        ? req.payload["criteria"].split(/\r?\n/)
+        : [];
+    const evidenceIds = Array.isArray(req.payload?.["evidenceIds"])
+      ? req.payload["evidenceIds"].filter((x): x is string => typeof x === "string")
+      : [];
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    return syncIssueAcceptanceCriteria({
+      issueKey,
+      operationKey,
+      approved: req.payload?.["approved"] === true,
+      criteria,
+      evidenceIds,
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
+  resolver.define("previewConfluenceSectionPatch", async (req: ActionRequest): Promise<ConfluenceWriterResult> => {
+    const pageId = typeof req.payload?.["pageId"] === "string" ? req.payload["pageId"] : "";
+    const targetBlockHash = typeof req.payload?.["targetBlockHash"] === "string" ? req.payload["targetBlockHash"] : "";
+    const replacementText = typeof req.payload?.["replacementText"] === "string" ? req.payload["replacementText"] : "";
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    const evidenceIds = Array.isArray(req.payload?.["evidenceIds"])
+      ? req.payload["evidenceIds"].filter((x): x is string => typeof x === "string")
+      : [];
+    return previewConfluenceSectionPatch({ pageId, operationKey, targetBlockHash, replacementText, evidenceIds });
+  });
+
+  resolver.define("applyConfluenceSectionPatch", async (req: ActionRequest): Promise<ConfluenceWriterResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    const pageId = typeof req.payload?.["pageId"] === "string" ? req.payload["pageId"] : "";
+    const targetBlockHash = typeof req.payload?.["targetBlockHash"] === "string" ? req.payload["targetBlockHash"] : "";
+    const replacementText = typeof req.payload?.["replacementText"] === "string" ? req.payload["replacementText"] : "";
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    const evidenceIds = Array.isArray(req.payload?.["evidenceIds"])
+      ? req.payload["evidenceIds"].filter((x): x is string => typeof x === "string")
+      : [];
+    return applyConfluenceSectionPatch({
+      pageId,
+      operationKey,
+      approved: req.payload?.["approved"] === true,
+      targetBlockHash,
+      replacementText,
+      evidenceIds,
       cloudId,
       accountId,
       nowIso: new Date().toISOString(),

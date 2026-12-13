@@ -698,6 +698,74 @@ export async function applyRemediation(
   };
 }
 
+export interface DirectEditResultView {
+  ok: boolean;
+  reason?: string;
+  idempotent?: boolean;
+  preview?: string;
+  diffMode?: "words" | "lines";
+  diffSegments?: TextDiffSegmentView[];
+  versionNumber?: number;
+}
+
+function parseDirectEditResult(result: unknown): DirectEditResultView {
+  if (!isRecord(result)) {
+    return { ok: false, reason: "INVALID_RESPONSE" };
+  }
+  const diffSegments = Array.isArray(result["diffSegments"])
+    ? result["diffSegments"]
+        .filter(isRecord)
+        .map((s): TextDiffSegmentView | null => {
+          const status = s["status"];
+          if (
+            (status === "added" || status === "removed" || status === "unchanged") &&
+            typeof s["value"] === "string"
+          ) {
+            return { status, value: s["value"] };
+          }
+          return null;
+        })
+        .filter((s): s is TextDiffSegmentView => s !== null)
+    : undefined;
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
+    ...(result["idempotent"] === true ? { idempotent: true } : {}),
+    ...(typeof result["preview"] === "string" ? { preview: result["preview"] } : {}),
+    ...(result["diffMode"] === "lines" || result["diffMode"] === "words"
+      ? { diffMode: result["diffMode"] }
+      : {}),
+    ...(diffSegments && diffSegments.length > 0 ? { diffSegments } : {}),
+    ...(typeof result["versionNumber"] === "number"
+      ? { versionNumber: result["versionNumber"] }
+      : {}),
+  };
+}
+
+export async function previewAcceptanceCriteriaSync(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("previewAcceptanceCriteriaSync", input));
+}
+
+export async function applyAcceptanceCriteriaSync(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("applyAcceptanceCriteriaSync", input));
+}
+
+export async function previewConfluenceSectionPatch(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("previewConfluenceSectionPatch", input));
+}
+
+export async function applyConfluenceSectionPatch(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("applyConfluenceSectionPatch", input));
+}
+
 export interface RecoveryStatusView {
   storageOk: boolean;
   dlqPending: number;

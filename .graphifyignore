@@ -1,0 +1,13 @@
+# Graphify exclusions — generated artifacts, dependencies, builds, temp.
+# Code-only extraction is also enforced with --code-only, but keep these
+# out so future runs (including docs) never ingest them.
+**/node_modules/**
+**/dist/**
+**/build/**
+context-intelligence/static/main-custom-ui/build/**
+context-intelligence/static/main-custom-ui/node_modules/**
+graphify-out/**
+.git/**
+.freebuff/**
+*.log
+.env

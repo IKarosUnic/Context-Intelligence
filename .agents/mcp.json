@@ -1,0 +1,19 @@
+{
+  "$comment": "Proposed shared MCP config for Context Intelligence. REVIEW before enabling: command runs local graphify.serve against this repo's graphify-out/graph.json only. No cloud, no token, no write scope. Do not copy secrets here. Antigravity: merge the graphify entry into ~/.gemini/antigravity/mcp_config.json mcpServers if wanted; keep one graphify server only (local XOR hosted). Freebuff/other clients: reference this file or merge equivalently; never duplicate entries.",
+  "mcpServers": {
+    "graphify": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--with",
+        "graphifyy",
+        "--with",
+        "mcp",
+        "-m",
+        "graphify.serve",
+        "graphify-out/graph.json"
+      ],
+      "cwd": "."
+    }
+  }
+}

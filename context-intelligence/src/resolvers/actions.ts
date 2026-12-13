@@ -17,8 +17,16 @@ import {
 import {
   applyConfluenceSectionPatch,
   previewConfluenceSectionPatch,
+  previewPromoteCommentDecision,
+  promoteCommentToConfluence,
   type ConfluenceWriterResult,
 } from "../adapters/confluenceWriter";
+import {
+  applyBatchSync,
+  previewBatchSync,
+  type BatchSyncApplyResult,
+  type BatchSyncPreviewResult,
+} from "../adapters/batchSync";
 import { saveCodeIndex, type SaveCodeIndexResult } from "../adapters/codeIndex";
 import { dismissImplementationSyncProposal } from "../adapters/implementationSync";
 import type { RemediationInput } from "../rovo/remediation";
@@ -75,6 +83,8 @@ export function registerActions(resolver: Resolver): void {
         candidatesSkipped: 0,
         discovery: [],
         contradictions: [],
+        commentDecisions: [],
+        commentsRead: 0,
         degradedReason: "No issue key in the request.",
         errorCode: "INVALID_INPUT",
       };
@@ -91,6 +101,8 @@ export function registerActions(resolver: Resolver): void {
         candidatesSkipped: 0,
         discovery: [],
         contradictions: [],
+        commentDecisions: [],
+        commentsRead: 0,
         degradedReason: "The discovery read failed.",
         errorCode: "INTERNAL",
       };
@@ -214,6 +226,76 @@ export function registerActions(resolver: Resolver): void {
     });
   });
 
+  // P4: promote a rescued Jira comment decision to a linked Confluence page
+  resolver.define("previewPromoteComment", async (req: ActionRequest): Promise<ConfluenceWriterResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    const issueKey = sanitizeIssueKey(req.payload?.["issueKey"]);
+    const decisionId = typeof req.payload?.["decisionId"] === "string" ? req.payload["decisionId"] : "";
+    const pageId = typeof req.payload?.["pageId"] === "string" ? req.payload["pageId"] : "";
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    if (issueKey === null) return { ok: false, reason: "INVALID_INPUT" };
+    return previewPromoteCommentDecision({
+      issueKey,
+      decisionId,
+      pageId,
+      operationKey,
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
+  resolver.define("applyPromoteComment", async (req: ActionRequest): Promise<ConfluenceWriterResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    const issueKey = sanitizeIssueKey(req.payload?.["issueKey"]);
+    const decisionId = typeof req.payload?.["decisionId"] === "string" ? req.payload["decisionId"] : "";
+    const pageId = typeof req.payload?.["pageId"] === "string" ? req.payload["pageId"] : "";
+    const operationKey = typeof req.payload?.["operationKey"] === "string" ? req.payload["operationKey"] : "";
+    if (issueKey === null) return { ok: false, reason: "INVALID_INPUT" };
+    return promoteCommentToConfluence({
+      issueKey,
+      decisionId,
+      pageId,
+      operationKey,
+      approved: req.payload?.["approved"] === true,
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
+  // P4: cascade Acceptance Criteria sync across all accessible issues linked to a page
+  resolver.define("previewBatchSyncImpactedIssues", async (req: ActionRequest): Promise<BatchSyncPreviewResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    const sourceId = typeof req.payload?.["sourceId"] === "string" ? req.payload["sourceId"] : "";
+    return previewBatchSync({
+      sourceId,
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
+  resolver.define("applyBatchSyncImpactedIssues", async (req: ActionRequest): Promise<BatchSyncApplyResult> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const accountId = typeof req.context?.accountId === "string" ? req.context.accountId : null;
+    const sourceId = typeof req.payload?.["sourceId"] === "string" ? req.payload["sourceId"] : "";
+    const issueKeys = Array.isArray(req.payload?.["issueKeys"])
+      ? req.payload["issueKeys"].filter((k): k is string => typeof k === "string")
+      : undefined;
+    return applyBatchSync({
+      sourceId,
+      approved: req.payload?.["approved"] === true,
+      ...(issueKeys !== undefined ? { issueKeys } : {}),
+      cloudId,
+      accountId,
+      nowIso: new Date().toISOString(),
+    });
+  });
+
   resolver.define("getTeamRadar", async (req: ActionRequest): Promise<TeamRadarSummary> => {
     const nowIso = new Date().toISOString();
     const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
@@ -268,7 +350,8 @@ export function registerActions(resolver: Resolver): void {
           for (const gap of gaps) {
             if (gap.ruleId === "temporalDrift") activeDriftGaps.push({ issueKey: issue.sourceId });
             if (gap.ruleId === "requirementChange" && gap.evidenceIds.length > 0) {
-              activeRequirementGaps.push({ issueKey: issue.sourceId, sourceId: gap.evidenceIds[0] ?? "", evidenceIds: gap.evidenceIds });
+              const pageEv = gap.evidenceIds.find((id) => id.startsWith("page:")) ?? gap.evidenceIds[0] ?? "";
+              activeRequirementGaps.push({ issueKey: issue.sourceId, sourceId: pageEv, evidenceIds: gap.evidenceIds });
             }
           }
         } catch { /* keep suppressed already counted */ }

@@ -18,7 +18,9 @@ export type RemediationKind =
   | "linkSource"
   | "postNote"
   | "syncAcceptanceCriteria"
-  | "patchConfluenceSection";
+  | "patchConfluenceSection"
+  | "promoteCommentDecision"
+  | "batchSyncImpactedIssues";
 
 export interface RemediationInput {
   kind: string;
@@ -532,4 +534,111 @@ export function planAcceptanceCriteriaSync(
       },
     },
   };
+}
+
+export interface PageChangeGapLike {
+  ruleId: string;
+  explanation: string;
+  evidenceIds: readonly string[];
+  headingPath?: readonly string[];
+  changeKind?: string;
+}
+
+/**
+ * Derive Acceptance Criteria lines and verified evidence ids for one issue
+ * from its `requirementChange` gaps referencing `pageSourceId`.
+ */
+export function criteriaForPageChange(
+  gaps: readonly PageChangeGapLike[],
+  pageSourceId: string,
+): { criteria: string[]; evidenceIds: string[] } {
+  const normPage = pageSourceId.trim();
+  const blockPrefix = `${normPage}#`;
+  const criteria: string[] = [];
+  const evidenceSet = new Set<string>();
+
+  for (const gap of gaps) {
+    const isReqChange =
+      gap.ruleId === "requirementChange" || gap.changeKind === "requirementChanged";
+    if (!isReqChange) {
+      continue;
+    }
+    const matching = gap.evidenceIds.filter(
+      (id) => id === normPage || id.startsWith(blockPrefix),
+    );
+    if (matching.length === 0) {
+      continue;
+    }
+    const prefix =
+      gap.headingPath && gap.headingPath.length > 0
+        ? `[${gap.headingPath.join(" / ")}] `
+        : "";
+    const line = `${prefix}${gap.explanation}`.replace(/[ \t\r\n]+/g, " ").trim().slice(0, 300);
+    if (line.length > 0 && !criteria.includes(line) && criteria.length < 10) {
+      criteria.push(line);
+    }
+    for (const ev of matching) {
+      if (evidenceSet.size < 10) {
+        evidenceSet.add(ev);
+      }
+    }
+  }
+
+  return { criteria, evidenceIds: [...evidenceSet] };
+}
+
+export function batchOperationKey(
+  sourceId: string,
+  issueKey: string,
+  criteria: readonly string[],
+): string {
+  return operationKeyFor("syncAcceptanceCriteria", issueKey.trim().toUpperCase(), [
+    sourceId.trim(),
+    ...criteria,
+  ]);
+}
+
+export interface BatchSyncItemInput {
+  issueKey: string;
+  existingDescription: unknown;
+  criteria: readonly string[];
+  evidenceIds: readonly string[];
+}
+
+export interface BatchSyncItemPlan {
+  issueKey: string;
+  ok: boolean;
+  reason?: string;
+  plan?: AcceptanceCriteriaSyncPlan;
+}
+
+export function planBatchAcceptanceCriteriaSync(input: {
+  sourceId: string;
+  items: readonly BatchSyncItemInput[];
+}): BatchSyncItemPlan[] {
+  const sourceId = input.sourceId.trim();
+  const results: BatchSyncItemPlan[] = [];
+  for (const item of input.items) {
+    const issueKey = item.issueKey.trim().toUpperCase();
+    const cleanCriteria = item.criteria.map((c) => c.trim()).filter((c) => c.length > 0);
+    if (cleanCriteria.length === 0) {
+      results.push({ issueKey, ok: false, reason: "NO_VERIFIED_CHANGE" });
+      continue;
+    }
+    const operationKey = batchOperationKey(sourceId, issueKey, cleanCriteria);
+    const planned = planAcceptanceCriteriaSync({
+      issueKey,
+      operationKey,
+      approved: true,
+      existingDescription: item.existingDescription,
+      criteria: cleanCriteria,
+      evidenceIds: item.evidenceIds,
+    });
+    if (!planned.ok) {
+      results.push({ issueKey, ok: false, reason: planned.reason });
+    } else {
+      results.push({ issueKey, ok: true, plan: planned.plan });
+    }
+  }
+  return results;
 }

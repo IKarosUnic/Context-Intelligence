@@ -21,7 +21,14 @@ import { hydratedPayload } from "../rovo/hydrate";
 import { loadIssueContextDetailed } from "../adapters/forgeContext";
 import { applyRemediation } from "../adapters/remediation";
 import { syncIssueAcceptanceCriteria } from "../adapters/jiraWriter";
-import { applyConfluenceSectionPatch } from "../adapters/confluenceWriter";
+import {
+  applyConfluenceSectionPatch,
+  promoteCommentToConfluence,
+  type ConfluenceWriterResult,
+  type PromoteCommentInput,
+} from "../adapters/confluenceWriter";
+import { applyBatchSync, type BatchSyncApplyResult } from "../adapters/batchSync";
+import { commentDecisionsForHydrated, type CommentReadResult } from "../adapters/discoveryContext";
 import {
   contextBriefNote,
   guidedSubtaskDraft,
@@ -86,6 +93,16 @@ export interface RovoActionDeps {
   asUserCheck?: () => Promise<boolean>;
   loadCodeIndex?: (cloudId: string) => Promise<StoredCodeIndex | null>;
   saveSyncProposal?: (cloudId: string, proposal: ImplementationSyncProposal) => Promise<{ ok: boolean }>;
+  readComments?: (issueKey: string) => Promise<CommentReadResult>;
+  promoteComment?: (input: PromoteCommentInput) => Promise<ConfluenceWriterResult>;
+  batchSync?: (input: {
+    sourceId: string;
+    approved: boolean;
+    issueKeys?: readonly string[];
+    cloudId: string;
+    accountId: string | null;
+    nowIso: string;
+  }) => Promise<BatchSyncApplyResult>;
 }
 
 /** L8: the only write actions. Each one needs an explicit approval. */
@@ -99,6 +116,8 @@ const WRITE_TOOLS: Record<string, RemediationKind> = {
   "link-discovered-source": "linkSource",
   "sync-issue-acceptance-criteria": "syncAcceptanceCriteria",
   "apply-confluence-section-patch": "patchConfluenceSection",
+  "promote-comment-to-confluence": "promoteCommentDecision",
+  "batch-sync-impacted-issues": "batchSyncImpactedIssues",
 };
 
 export type RovoActionOutcome =
@@ -121,6 +140,7 @@ const HYDRATED_TOOLS = new Set([
   "explain-section-diff",
   "get-agent-handoff-package",
   "propose-implementation-sync",
+  "list-comment-decisions",
 ]);
 
 /**
@@ -238,6 +258,73 @@ export async function handleRovoAction(
       targetBlockHash,
       replacementText,
       evidenceIds,
+      cloudId,
+      accountId: accountId ?? null,
+      nowIso,
+    });
+    if (!outcome.ok) {
+      return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
+    }
+    return {
+      ok: true,
+      invocation: { tool, readOnly: false, asUser: true, cloudId, result: outcome },
+    };
+  }
+  if (writeKind === "promoteCommentDecision") {
+    const writeIssueKey = issueKeyFrom(args);
+    const decisionId = typeof args["decisionId"] === "string" ? args["decisionId"].trim() : "";
+    const pageId = typeof args["pageId"] === "string" ? args["pageId"].trim() : "";
+    if (writeIssueKey === null || decisionId.length === 0 || !/^\d+$/.test(pageId)) {
+      return { ok: false, tool, reason: "INVALID_INPUT" };
+    }
+    if (args["approved"] !== true) {
+      return { ok: false, tool, reason: "NOT_APPROVED" };
+    }
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    const operationKey =
+      typeof args["operationKey"] === "string" && args["operationKey"].length > 0
+        ? args["operationKey"]
+        : operationKeyFor("promoteCommentDecision", writeIssueKey, [decisionId, pageId]);
+    const outcome = await (deps.promoteComment ?? promoteCommentToConfluence)({
+      issueKey: writeIssueKey,
+      decisionId,
+      pageId,
+      operationKey,
+      approved: true,
+      cloudId,
+      accountId: accountId ?? null,
+      nowIso,
+    });
+    if (!outcome.ok) {
+      return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
+    }
+    return {
+      ok: true,
+      invocation: { tool, readOnly: false, asUser: true, cloudId, result: outcome },
+    };
+  }
+  if (writeKind === "batchSyncImpactedIssues") {
+    const sourceId = typeof args["sourceId"] === "string" ? args["sourceId"].trim() : "";
+    if (sourceId.length === 0) {
+      return { ok: false, tool, reason: "INVALID_INPUT" };
+    }
+    if (args["approved"] !== true) {
+      return { ok: false, tool, reason: "NOT_APPROVED" };
+    }
+    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
+    const rawKeys = args["issueKeys"];
+    const issueKeys = Array.isArray(rawKeys)
+      ? rawKeys.filter((k): k is string => typeof k === "string")
+      : typeof rawKeys === "string"
+        ? rawKeys
+            .split(/[\r\n,]+/)
+            .map((k) => k.trim())
+            .filter((k) => k.length > 0)
+        : undefined;
+    const outcome = await (deps.batchSync ?? applyBatchSync)({
+      sourceId,
+      approved: true,
+      ...(issueKeys && issueKeys.length > 0 ? { issueKeys } : {}),
       cloudId,
       accountId: accountId ?? null,
       nowIso,
@@ -493,6 +580,16 @@ export async function handleRovoAction(
         linkedDocuments: verifiedLinkedDocs,
         verifiedEvidenceIds: [...hydrated.verifiedSourceIds],
         createdAt: nowIso,
+      };
+    } else if (tool === "list-comment-decisions") {
+      const mined = await commentDecisionsForHydrated(hydrated, {
+        readComments: deps.readComments,
+      });
+      toolArgs = {
+        issueKey: hydrated.response.issue.key,
+        commentsRead: mined.commentsRead,
+        commentsUnavailable: mined.commentsUnavailable,
+        decisions: mined.decisions,
       };
     } else {
       toolArgs = hydratedPayload(tool, hydrated, args) ?? args;

@@ -13,7 +13,9 @@ import { createKvsBackend } from "./kvsBackend";
 import { appendAudit, buildAuditRecord } from "../core/audit";
 import { systemClock, uuidIds, type Clock, type IdFactory } from "../core/hooks";
 import { blockHashOf, diffBlockText, type TextDiffSegment } from "../core/adfDiff";
+import { insertDecisionIntoStorage, type CommentDecision } from "../core/commentDecisions";
 import { xhtmlToText } from "../core/xhtml";
+import { loadCommentDecisions } from "./discoveryContext";
 
 export interface PatchConfluenceSectionInput {
   pageId: string;
@@ -141,7 +143,7 @@ function defaultStore(cloudId: string): EntityStore {
   });
 }
 
-async function readPageAsUser(
+export async function readPageAsUser(
   pageId: string,
 ): Promise<{ ok: true; page: ConfluencePageState } | { ok: false; status: number }> {
   try {
@@ -180,7 +182,7 @@ async function readPageAsUser(
   }
 }
 
-async function updatePageAsUser(
+export async function updatePageAsUser(
   pageId: string,
   body: Record<string, unknown>,
 ): Promise<{ ok: true; versionNumber: number } | { ok: false; status: number; errorName: string }> {
@@ -390,6 +392,253 @@ export async function applyConfluenceSectionPatch(
     diffSegments: patched.diffSegments,
     beforeText: patched.beforeText,
     afterText: patched.afterText,
+    versionNumber: finalVersion,
+  };
+}
+
+export interface PromoteCommentInput {
+  issueKey: string;
+  decisionId: string;
+  pageId: string;
+  operationKey: string;
+  approved: boolean;
+  cloudId: string;
+  accountId: string | null;
+  nowIso: string;
+}
+
+export interface PromoteCommentDeps extends ConfluenceWriterDeps {
+  resolveDecision?: (issueKey: string, decisionId: string) => Promise<CommentDecision | null>;
+}
+
+const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
+const DECISION_ID_RE = /^cd:[0-9a-f]{12}$/i;
+
+export async function previewPromoteCommentDecision(
+  input: Omit<PromoteCommentInput, "approved">,
+  deps: PromoteCommentDeps = {},
+): Promise<ConfluenceWriterResult> {
+  const issueKey = input.issueKey.trim().toUpperCase();
+  const decisionId = input.decisionId.trim().toLowerCase();
+  const pageId = input.pageId.trim();
+  if (!ISSUE_KEY_RE.test(issueKey) || !DECISION_ID_RE.test(decisionId) || !PAGE_ID.test(pageId)) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+  const decision = deps.resolveDecision
+    ? await deps.resolveDecision(issueKey, decisionId)
+    : (
+        await loadCommentDecisions({
+          issueKey,
+          cloudId: input.cloudId,
+          accountId: input.accountId,
+          nowIso: input.nowIso,
+        })
+      ).decisions.find((d) => d.id.toLowerCase() === decisionId) ?? null;
+
+  if (decision === null) {
+    return { ok: false, reason: "DECISION_NOT_FOUND" };
+  }
+  if (decision.targetPageId !== pageId) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+
+  const read = await (deps.readPage ?? readPageAsUser)(pageId);
+  if (!read.ok) {
+    return {
+      ok: false,
+      reason:
+        read.status === 403
+          ? "AS_USER_REQUIRED"
+          : read.status === 404
+            ? "TARGET_NOT_FOUND"
+            : "READ_FAILED",
+      httpStatus: read.status,
+    };
+  }
+
+  const inserted = insertDecisionIntoStorage(read.page.storageXhtml, decision);
+  if (!inserted.ok) {
+    return { ok: false, reason: inserted.reason };
+  }
+
+  const nextVersion = read.page.versionNumber + 1;
+  const diff = diffBlockText("", inserted.afterText);
+  const preview = [
+    `Promote decision ${decision.id} from ${issueKey} to Confluence page:${pageId} ("${read.page.title}") v${read.page.versionNumber} → v${nextVersion}`,
+    `Evidence: ${decision.evidenceIds.join(", ")}`,
+    `Insert: ${inserted.afterText}`,
+  ].join("\n");
+
+  return {
+    ok: true,
+    preview,
+    diffMode: diff.mode,
+    diffSegments: diff.segments,
+    beforeText: "",
+    afterText: inserted.afterText,
+    versionNumber: nextVersion,
+  };
+}
+
+export async function promoteCommentToConfluence(
+  input: PromoteCommentInput,
+  deps: PromoteCommentDeps = {},
+): Promise<ConfluenceWriterResult> {
+  if (input.approved !== true) {
+    return { ok: false, reason: "NOT_APPROVED" };
+  }
+  const issueKey = input.issueKey.trim().toUpperCase();
+  const decisionId = input.decisionId.trim().toLowerCase();
+  const pageId = input.pageId.trim();
+  if (
+    !ISSUE_KEY_RE.test(issueKey) ||
+    !DECISION_ID_RE.test(decisionId) ||
+    !PAGE_ID.test(pageId) ||
+    !OPERATION_KEY.test(input.operationKey)
+  ) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+  if (input.cloudId.length === 0) {
+    return { ok: false, reason: "NO_CONTEXT" };
+  }
+
+  const store = deps.store ?? defaultStore(input.cloudId);
+  try {
+    const existing = await store.get<Record<string, unknown>>("ci-remediation", input.operationKey);
+    if (existing !== undefined) {
+      return {
+        ok: true,
+        idempotent: true,
+        preview: typeof existing["preview"] === "string" ? existing["preview"] : undefined,
+        versionNumber:
+          typeof existing["versionNumber"] === "number" ? existing["versionNumber"] : undefined,
+      };
+    }
+  } catch {
+    return { ok: false, reason: "STORAGE_UNAVAILABLE" };
+  }
+
+  const decision = deps.resolveDecision
+    ? await deps.resolveDecision(issueKey, decisionId)
+    : (
+        await loadCommentDecisions({
+          issueKey,
+          cloudId: input.cloudId,
+          accountId: input.accountId,
+          nowIso: input.nowIso,
+        })
+      ).decisions.find((d) => d.id.toLowerCase() === decisionId) ?? null;
+
+  if (decision === null) {
+    return { ok: false, reason: "DECISION_NOT_FOUND" };
+  }
+  if (decision.targetPageId !== pageId) {
+    return { ok: false, reason: "INVALID_INPUT" };
+  }
+
+  const read = await (deps.readPage ?? readPageAsUser)(pageId);
+  if (!read.ok) {
+    return {
+      ok: false,
+      reason:
+        read.status === 403
+          ? "AS_USER_REQUIRED"
+          : read.status === 404
+            ? "TARGET_NOT_FOUND"
+            : "READ_FAILED",
+      httpStatus: read.status,
+    };
+  }
+
+  const inserted = insertDecisionIntoStorage(read.page.storageXhtml, decision);
+  if (!inserted.ok) {
+    return { ok: false, reason: inserted.reason };
+  }
+
+  const nextVersion = read.page.versionNumber + 1;
+  const body: Record<string, unknown> = {
+    id: read.page.id,
+    status: read.page.status,
+    title: read.page.title,
+    body: {
+      representation: "storage",
+      value: inserted.patchedXhtml,
+    },
+    version: {
+      number: nextVersion,
+      message: `Context Intelligence: decisión promovida desde ${issueKey}`,
+    },
+  };
+
+  const updated = await (deps.updatePage ?? updatePageAsUser)(pageId, body);
+  if (!updated.ok) {
+    if (updated.status === 403) {
+      return { ok: false, reason: "AS_USER_REQUIRED", httpStatus: 403 };
+    }
+    if (updated.status === 404) {
+      return { ok: false, reason: "TARGET_NOT_FOUND", httpStatus: 404 };
+    }
+    return {
+      ok: false,
+      reason: "WRITE_FAILED",
+      httpStatus: updated.status,
+      errorName: updated.errorName,
+    };
+  }
+
+  const finalVersion = updated.versionNumber > 0 ? updated.versionNumber : nextVersion;
+  const diff = diffBlockText("", inserted.afterText);
+  const preview = [
+    `Promoted decision ${decision.id} from ${issueKey} to Confluence page:${pageId} ("${read.page.title}") v${read.page.versionNumber} → v${finalVersion}`,
+    `Evidence: ${decision.evidenceIds.join(", ")}`,
+    `Insert: ${inserted.afterText}`,
+  ].join("\n");
+
+  try {
+    await store.put("ci-remediation", input.operationKey, {
+      cloudId: input.cloudId,
+      operationKey: input.operationKey,
+      kind: "promoteCommentToConfluence",
+      pageId,
+      issueKey,
+      decisionId,
+      versionNumber: finalVersion,
+      at: input.nowIso,
+      preview,
+    });
+    await appendAudit(
+      store,
+      buildAuditRecord(
+        {
+          cloudId: input.cloudId,
+          actor: "user",
+          action: "remediation.promoteCommentToConfluence",
+          targetId:
+            input.accountId === null ? `page:${pageId}` : `page:${pageId}#${input.accountId}`,
+        },
+        deps.clock ?? systemClock,
+        deps.ids ?? uuidIds,
+      ),
+    );
+  } catch {
+    return {
+      ok: true,
+      preview,
+      diffMode: diff.mode,
+      diffSegments: diff.segments,
+      afterText: inserted.afterText,
+      versionNumber: finalVersion,
+      reason: "WRITE_DONE_NOT_RECORDED",
+    };
+  }
+
+  return {
+    ok: true,
+    preview,
+    diffMode: diff.mode,
+    diffSegments: diff.segments,
+    beforeText: "",
+    afterText: inserted.afterText,
     versionNumber: finalVersion,
   };
 }

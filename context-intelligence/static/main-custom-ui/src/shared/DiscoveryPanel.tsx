@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   applyConfluenceSectionPatch,
+  applyPromoteComment,
   applyRemediation,
   fetchDiscovery,
   previewConfluenceSectionPatch,
+  previewPromoteComment,
   previewRemediation,
+  type CommentDecisionView,
   type ContradictionView,
   type DirectEditResultView,
   type DiscoveryView,
@@ -32,7 +35,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
   const [data, setData] = useState<DiscoveryView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [tab, setTab] = useState<"hidden" | "contradictions">("hidden");
+  const [tab, setTab] = useState<"hidden" | "contradictions" | "decisions">("hidden");
   const [pending, setPending] = useState<Pending | null>(null);
   const [patchPending, setPatchPending] = useState<{
     pageId: string;
@@ -40,6 +43,11 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
     targetBlockHash: string;
     replacementText: string;
     evidenceIds: string[];
+    result: DirectEditResultView;
+  } | null>(null);
+  const [promotePending, setPromotePending] = useState<{
+    decision: CommentDecisionView;
+    operationKey: string;
     result: DirectEditResultView;
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -126,6 +134,64 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
 
   const contradictions = data?.contradictions ?? [];
   const discovery = data?.discovery ?? [];
+  const commentDecisions = data?.commentDecisions ?? [];
+
+  const askPromoteDecision = async (decision: CommentDecisionView) => {
+    const operationKey = `rm:promote:${issueKey}:${decision.id}`;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await previewPromoteComment({
+        issueKey,
+        decisionId: decision.id,
+        pageId: decision.targetPageId,
+        operationKey,
+      });
+      if (!result.ok) {
+        setMessage(
+          result.reason === "ALREADY_PRESENT"
+            ? "Esta decisión ya estaba insertada en Confluence."
+            : `Preview rechazado: ${result.reason ?? "READ_FAILED"}.`,
+        );
+        setPromotePending(null);
+        return;
+      }
+      setPromotePending({ decision, operationKey, result });
+    } catch {
+      setMessage("No se pudo generar la vista previa para promover la decisión.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmPromoteDecision = async () => {
+    if (!promotePending) return;
+    setBusy(true);
+    try {
+      const res = await applyPromoteComment({
+        issueKey,
+        decisionId: promotePending.decision.id,
+        pageId: promotePending.decision.targetPageId,
+        operationKey: promotePending.operationKey,
+        approved: true,
+      });
+      setMessage(
+        res.ok
+          ? res.idempotent
+            ? "Esta decisión ya había sido promovida."
+            : `Decisión insertada en Confluence page:${promotePending.decision.targetPageId} (v${res.versionNumber ?? "?"}).`
+          : res.reason === "ALREADY_PRESENT"
+            ? "Esta decisión ya estaba insertada en Confluence."
+            : `Error: ${res.reason ?? "WRITE_FAILED"}.`,
+      );
+      setPromotePending(null);
+      if (res.ok) setReloadKey((v) => v + 1);
+    } catch {
+      setMessage("No se pudo insertar la decisión en Confluence.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const createSubtask = (contradiction: ContradictionView) => {
     const summary = `Clarify contradiction: ${contradiction.subject}`.slice(0, 200);
@@ -250,6 +316,15 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
         >
           Contradictions ({contradictions.length})
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "decisions"}
+          style={tab === "decisions" ? styles.tabActive : styles.tab}
+          onClick={() => setTab("decisions")}
+        >
+          Decisiones en comentarios ({commentDecisions.length})
+        </button>
       </div>
 
       {loading && <p style={styles.state}>Looking for unlinked context…</p>}
@@ -369,6 +444,98 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                 </article>
               ))}
             </>
+          )}
+
+          {tab === "decisions" && (
+            <>
+              {commentDecisions.length === 0 && (
+                <p style={styles.state}>
+                  No se detectaron decisiones normativas en los comentarios accesibles.
+                  {typeof data.commentsRead === "number" ? ` (Comentarios leídos: ${data.commentsRead})` : ""}
+                </p>
+              )}
+              {commentDecisions.map((dec) => (
+                <article key={dec.id} style={styles.item}>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "2px 6px",
+                        borderRadius: 999,
+                        background: dec.kind === "contradicts" ? "#FFEBE6" : "#DEEBFF",
+                        color: dec.kind === "contradicts" ? "#BF2600" : "#0747A6",
+                      }}
+                    >
+                      {dec.kind === "contradicts" ? "Contradice" : "Amplía"}
+                    </span>
+                    <strong style={{ fontSize: 12.5, color: "#172B4D" }}>{dec.subject}</strong>
+                  </div>
+                  <p style={styles.text}>{dec.text}</p>
+                  <div style={styles.meta}>
+                    {dec.author ?? "usuario"} · {dec.createdAt} · Destino: {dec.targetPageSourceId}
+                    {dec.targetHeadingPath.length > 0 ? ` (${dec.targetHeadingPath.join(" / ")})` : ""}
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <code style={styles.blockId}>{dec.evidenceIds.join(", ")}</code>
+                  </div>
+                  <div style={styles.row}>
+                    <button
+                      type="button"
+                      style={styles.button}
+                      disabled={busy}
+                      onClick={() => void askPromoteDecision(dec)}
+                    >
+                      Promover a Confluence…
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </>
+          )}
+
+          {promotePending && (
+            <div style={styles.preview} aria-label="Promote comment decision preview">
+              <strong style={styles.title}>
+                Vista previa — Promover decisión a page:{promotePending.decision.targetPageId} (nada enviado aún)
+              </strong>
+              {promotePending.result.diffSegments ? (
+                <div style={{ fontSize: 11, lineHeight: 1.5, margin: "6px 0", whiteSpace: "pre-wrap" }}>
+                  {promotePending.result.diffSegments.map((seg, i) => (
+                    <span
+                      key={i}
+                      style={
+                        seg.status === "added"
+                          ? { background: "#E3FCEF", color: "#006644" }
+                          : undefined
+                      }
+                    >
+                      {seg.value}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <pre style={styles.pre}>{promotePending.result.preview}</pre>
+              )}
+              <div style={styles.row}>
+                <button
+                  type="button"
+                  style={styles.confirm}
+                  disabled={busy}
+                  onClick={() => void confirmPromoteDecision()}
+                >
+                  Confirmar e insertar en Confluence
+                </button>
+                <button
+                  type="button"
+                  style={styles.button}
+                  disabled={busy}
+                  onClick={() => setPromotePending(null)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
           )}
 
           {patchPending && (

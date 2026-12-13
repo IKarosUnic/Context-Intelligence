@@ -47,3 +47,15 @@ Run from `context-intelligence/`. Labels: Tested / Not verified.
 ## Graphify
 
 Updated via `graphify update .` (12 Dec 2026): 4001 nodes, 7608 edges, 260 communities.
+
+## P4 block validation (13 Dec 2026)
+
+- `npm test` (from `context-intelligence/`): 347 tests, 347 pass, 0 fail (19 suites).
+- `npm run typecheck`: exit 0.
+- `npm run build:backend`: exit 0.
+- `npm --prefix static/main-custom-ui run build`: exit 0 (292 modules, 2.08s).
+- `forge lint --non-interactive`: No issues found.
+- `forge deploy -e development --non-interactive`: Deployed version **6.2.0**.
+- `forge install list`: `one-atlas-xdza.atlassian.net` (Jira required + Confluence) at version 6, Up-to-date.
+- `forge deploy -e production --non-interactive`: Deployed version **3.2.0**.
+- Live browser verification of P4 UI flows: Not verified.

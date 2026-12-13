@@ -716,6 +716,26 @@ export interface ContradictionView {
   reason: string;
 }
 
+export interface CommentDecisionView {
+  id: string;
+  issueKey: string;
+  commentId: string;
+  author: string | null;
+  createdAt: string;
+  issueUrl: string | null;
+  sourceId: string;
+  blockHash: string;
+  text: string;
+  subject: string;
+  kind: "contradicts" | "extends";
+  targetPageSourceId: string;
+  targetPageId: string;
+  targetBlockHash: string | null;
+  targetHeadingPath: string[];
+  targetText: string | null;
+  evidenceIds: string[];
+}
+
 export interface DiscoveryView {
   issueKey: string;
   checkedAt: string;
@@ -723,6 +743,8 @@ export interface DiscoveryView {
   candidatesSkipped: number;
   discovery: DiscoveryMatchView[];
   contradictions: ContradictionView[];
+  commentDecisions?: CommentDecisionView[];
+  commentsRead?: number;
   degradedReason?: string;
 }
 
@@ -803,6 +825,46 @@ export function parseDiscovery(value: unknown): DiscoveryView {
         })
         .filter((item): item is ContradictionView => item !== null)
     : [];
+  const commentDecisions: CommentDecisionView[] = Array.isArray(value["commentDecisions"])
+    ? value["commentDecisions"]
+        .filter(isRecord)
+        .map((item): CommentDecisionView | null => {
+          const id = typeof item["id"] === "string" ? item["id"] : "";
+          const targetPageId =
+            typeof item["targetPageId"] === "string" ? item["targetPageId"] : "";
+          if (!id || !targetPageId) {
+            return null;
+          }
+          const kind = item["kind"] === "contradicts" ? "contradicts" : "extends";
+          return {
+            id,
+            issueKey: String(item["issueKey"] ?? ""),
+            commentId: String(item["commentId"] ?? ""),
+            author: typeof item["author"] === "string" ? item["author"] : null,
+            createdAt: String(item["createdAt"] ?? ""),
+            issueUrl: typeof item["issueUrl"] === "string" ? item["issueUrl"] : null,
+            sourceId: String(item["sourceId"] ?? ""),
+            blockHash: String(item["blockHash"] ?? ""),
+            text: String(item["text"] ?? ""),
+            subject: String(item["subject"] ?? ""),
+            kind,
+            targetPageSourceId: String(item["targetPageSourceId"] ?? `page:${targetPageId}`),
+            targetPageId,
+            targetBlockHash:
+              typeof item["targetBlockHash"] === "string" ? item["targetBlockHash"] : null,
+            targetHeadingPath: Array.isArray(item["targetHeadingPath"])
+              ? item["targetHeadingPath"].filter((h): h is string => typeof h === "string")
+              : [],
+            targetText: typeof item["targetText"] === "string" ? item["targetText"] : null,
+            evidenceIds: Array.isArray(item["evidenceIds"])
+              ? item["evidenceIds"].filter((ev): ev is string => typeof ev === "string")
+              : [],
+          };
+        })
+        .filter((item): item is CommentDecisionView => item !== null)
+    : [];
+  const commentsRead =
+    typeof value["commentsRead"] === "number" ? value["commentsRead"] : 0;
   return {
     issueKey: String(value["issueKey"] ?? ""),
     checkedAt: String(value["checkedAt"] ?? ""),
@@ -812,6 +874,8 @@ export function parseDiscovery(value: unknown): DiscoveryView {
       typeof value["candidatesSkipped"] === "number" ? value["candidatesSkipped"] : 0,
     discovery,
     contradictions,
+    commentDecisions,
+    commentsRead,
     ...(typeof value["degradedReason"] === "string"
       ? { degradedReason: value["degradedReason"] }
       : {}),
@@ -929,6 +993,115 @@ export async function dismissImplementationSyncProposal(
 ): Promise<{ ok: boolean }> {
   const result: unknown = await invoke("dismissImplementationSyncProposal", { issueKey, proposalId });
   return { ok: isRecord(result) && result["ok"] === true };
+}
+
+export async function previewPromoteComment(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("previewPromoteComment", input));
+}
+
+export async function applyPromoteComment(
+  input: Record<string, unknown>,
+): Promise<DirectEditResultView> {
+  return parseDirectEditResult(await invoke("applyPromoteComment", input));
+}
+
+export interface BatchSyncPreviewItemView {
+  issueKey: string;
+  status: "ready" | "skipped";
+  reason?: string;
+  preview?: string;
+  diffMode?: "words" | "lines";
+  diffSegments?: TextDiffSegmentView[];
+}
+
+export interface BatchSyncPreviewView {
+  ok: boolean;
+  reason?: string;
+  sourceId: string;
+  checkedAt: string;
+  items: BatchSyncPreviewItemView[];
+  suppressedCount: number;
+}
+
+export interface BatchSyncResultView {
+  ok: boolean;
+  reason?: string;
+  sourceId: string;
+  results: Array<{ issueKey: string; ok: boolean; reason?: string; idempotent?: boolean }>;
+  updated: number;
+  skipped: number;
+  suppressedCount: number;
+}
+
+export async function previewBatchSync(sourceId: string): Promise<BatchSyncPreviewView> {
+  const result: unknown = await invoke("previewBatchSyncImpactedIssues", { sourceId });
+  if (!isRecord(result)) {
+    return { ok: false, reason: "INVALID_RESPONSE", sourceId, checkedAt: "", items: [], suppressedCount: 0 };
+  }
+  const items: BatchSyncPreviewItemView[] = Array.isArray(result["items"])
+    ? result["items"]
+        .filter(isRecord)
+        .map((item): BatchSyncPreviewItemView => {
+          const parsed = parseDirectEditResult(item);
+          return {
+            issueKey: String(item["issueKey"] ?? ""),
+            status: item["status"] === "ready" ? "ready" : "skipped",
+            ...(typeof item["reason"] === "string" ? { reason: item["reason"] } : {}),
+            ...(parsed.preview !== undefined ? { preview: parsed.preview } : {}),
+            ...(parsed.diffMode !== undefined ? { diffMode: parsed.diffMode } : {}),
+            ...(parsed.diffSegments !== undefined ? { diffSegments: parsed.diffSegments } : {}),
+          };
+        })
+        .filter((item) => item.issueKey.length > 0)
+    : [];
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
+    sourceId: String(result["sourceId"] ?? sourceId),
+    checkedAt: String(result["checkedAt"] ?? ""),
+    items,
+    suppressedCount: typeof result["suppressedCount"] === "number" ? result["suppressedCount"] : 0,
+  };
+}
+
+export async function applyBatchSync(
+  sourceId: string,
+  issueKeys: string[],
+): Promise<BatchSyncResultView> {
+  const result: unknown = await invoke("applyBatchSyncImpactedIssues", {
+    sourceId,
+    approved: true,
+    issueKeys,
+  });
+  if (!isRecord(result)) {
+    return {
+      ok: false,
+      reason: "INVALID_RESPONSE",
+      sourceId,
+      results: [],
+      updated: 0,
+      skipped: 0,
+      suppressedCount: 0,
+    };
+  }
+  return {
+    ok: result["ok"] === true,
+    ...(typeof result["reason"] === "string" ? { reason: result["reason"] } : {}),
+    sourceId: String(result["sourceId"] ?? sourceId),
+    results: Array.isArray(result["results"])
+      ? result["results"].filter(isRecord).map((r) => ({
+          issueKey: String(r["issueKey"] ?? ""),
+          ok: r["ok"] === true,
+          ...(typeof r["reason"] === "string" ? { reason: r["reason"] } : {}),
+          ...(r["idempotent"] === true ? { idempotent: true } : {}),
+        }))
+      : [],
+    updated: typeof result["updated"] === "number" ? result["updated"] : 0,
+    skipped: typeof result["skipped"] === "number" ? result["skipped"] : 0,
+    suppressedCount: typeof result["suppressedCount"] === "number" ? result["suppressedCount"] : 0,
+  };
 }
 
 export interface RecoveryStatusView {

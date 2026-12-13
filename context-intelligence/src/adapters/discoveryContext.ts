@@ -18,6 +18,11 @@ import {
   type DiscoveryMatch,
 } from "../core/discovery";
 import { contradictionsBetween, claimsFrom, type NormativeContradiction } from "../core/contradictions";
+import {
+  extractCommentDecisions,
+  type CommentDecision,
+  type JiraCommentInput,
+} from "../core/commentDecisions";
 import { loadIssueContextDetailed, type LoadIssueContextInput } from "./forgeContext";
 import type { SourceRecord } from "../core/types";
 import type { HydratedIssueContext } from "../core/hydration";
@@ -35,8 +40,25 @@ export interface DiscoveryResponse {
   candidatesSkipped: number;
   discovery: DiscoveryMatchView[];
   contradictions: NormativeContradiction[];
+  commentDecisions: CommentDecision[];
+  commentsRead: number;
   degradedReason?: string;
   errorCode?: string;
+}
+
+export interface CommentReadResult {
+  ok: boolean;
+  status: number;
+  comments: JiraCommentInput[];
+}
+
+export interface CommentDecisionsResponse {
+  issueKey: string;
+  checkedAt: string;
+  commentsRead: number;
+  commentsUnavailable?: boolean;
+  decisions: CommentDecision[];
+  degradedReason?: string;
 }
 
 interface HttpResult {
@@ -59,6 +81,132 @@ export interface DiscoveryDeps {
   hydrate?: (input: LoadIssueContextInput) => Promise<HydratedIssueContext>;
   store?: EntityStore;
   readPage?: (pageId: string) => Promise<PageReadResult>;
+  readComments?: (issueKey: string) => Promise<CommentReadResult>;
+}
+
+/**
+ * Read Jira issue comments via `api.asUser()`. Any error or non-ok status
+ * yields `ok: false` and an empty list; never throws or leaks payloads.
+ */
+export async function readIssueCommentsAsUser(issueKey: string): Promise<CommentReadResult> {
+  try {
+    const response: HttpResult = await api
+      .asUser()
+      .requestJira(route`/rest/api/3/issue/${issueKey}/comment?maxResults=50&orderBy=-created`);
+    if (!response.ok) {
+      return { ok: false, status: response.status, comments: [] };
+    }
+    const raw = (await response.json()) as { comments?: unknown };
+    const list = Array.isArray(raw?.comments) ? raw.comments : [];
+    const comments: JiraCommentInput[] = [];
+    for (const entry of list) {
+      if (entry === null || typeof entry !== "object") {
+        continue;
+      }
+      const item = entry as {
+        id?: unknown;
+        created?: unknown;
+        body?: unknown;
+        author?: { displayName?: unknown; accountId?: unknown } | null;
+      };
+      const id =
+        typeof item.id === "string" || typeof item.id === "number"
+          ? String(item.id)
+          : "";
+      if (id.length === 0) {
+        continue;
+      }
+      comments.push({
+        id,
+        authorDisplayName:
+          item.author && typeof item.author.displayName === "string"
+            ? item.author.displayName
+            : null,
+        authorAccountId:
+          item.author && typeof item.author.accountId === "string"
+            ? item.author.accountId
+            : null,
+        created: typeof item.created === "string" ? item.created : "",
+        body: item.body ?? null,
+      });
+    }
+    return { ok: true, status: response.status, comments };
+  } catch {
+    return { ok: false, status: 0, comments: [] };
+  }
+}
+
+/**
+ * Run deterministic comment decision extraction over one already-hydrated
+ * issue context. Only linked `page:*` documents present in `verifiedSourceIds`
+ * can be targeted.
+ */
+export async function commentDecisionsForHydrated(
+  hydrated: HydratedIssueContext,
+  deps: { readComments?: (issueKey: string) => Promise<CommentReadResult> } = {},
+): Promise<{
+  commentsRead: number;
+  commentsUnavailable: boolean;
+  decisions: CommentDecision[];
+}> {
+  const issueKey = hydrated.response.issue?.key ?? hydrated.issue?.sourceId ?? "";
+  if (issueKey.length === 0) {
+    return { commentsRead: 0, commentsUnavailable: false, decisions: [] };
+  }
+  const verifiedPages = (hydrated.linkedDocuments ?? []).filter(
+    (doc) => doc.sourceId.startsWith("page:") && hydrated.verifiedSourceIds.has(doc.sourceId),
+  );
+  const readResult = await (deps.readComments ?? readIssueCommentsAsUser)(issueKey);
+  if (!readResult.ok) {
+    return { commentsRead: 0, commentsUnavailable: true, decisions: [] };
+  }
+  const decisions = extractCommentDecisions({
+    issueKey,
+    issueUrl: hydrated.response.issue?.url ?? null,
+    comments: readResult.comments,
+    linkedDocuments: verifiedPages,
+  });
+  return {
+    commentsRead: readResult.comments.length,
+    commentsUnavailable: false,
+    decisions,
+  };
+}
+
+export async function loadCommentDecisions(
+  input: LoadIssueContextInput,
+  deps: {
+    hydrate?: (input: LoadIssueContextInput) => Promise<HydratedIssueContext>;
+    readComments?: (issueKey: string) => Promise<CommentReadResult>;
+  } = {},
+): Promise<CommentDecisionsResponse> {
+  if (input.cloudId.length === 0) {
+    return {
+      issueKey: input.issueKey,
+      checkedAt: input.nowIso,
+      commentsRead: 0,
+      decisions: [],
+      degradedReason: "No cloud identifier was available for this site.",
+    };
+  }
+  const hydrated = await (deps.hydrate ?? loadIssueContextDetailed)(input);
+  if (hydrated.response.issue === null || hydrated.issue === null) {
+    return {
+      issueKey: input.issueKey,
+      checkedAt: input.nowIso,
+      commentsRead: 0,
+      decisions: [],
+      degradedReason: hydrated.response.degradedReason ?? "The issue could not be read.",
+    };
+  }
+  const res = await commentDecisionsForHydrated(hydrated, { readComments: deps.readComments });
+  return {
+    issueKey: hydrated.response.issue.key,
+    checkedAt: input.nowIso,
+    commentsRead: res.commentsRead,
+    ...(res.commentsUnavailable ? { commentsUnavailable: true } : {}),
+    decisions: res.decisions,
+  };
 }
 
 async function readPageAsUser(pageId: string): Promise<PageReadResult> {
@@ -163,6 +311,8 @@ export async function loadDiscovery(
     candidatesSkipped: 0,
     discovery: [],
     contradictions: [],
+    commentDecisions: [],
+    commentsRead: 0,
   };
   if (input.cloudId.length === 0) {
     return { ...empty, degradedReason: "No cloud identifier was available for this site.", errorCode: "NO_CONTEXT" };
@@ -343,6 +493,19 @@ export async function loadDiscovery(
   ];
   const contradictions = contradictionsBetween(withIssue, { maxResults: 20 });
 
+  let commentDecisions: CommentDecision[] = [];
+  let commentsRead = 0;
+  try {
+    const mined = await commentDecisionsForHydrated(hydrated, {
+      readComments: deps.readComments,
+    });
+    commentDecisions = mined.decisions;
+    commentsRead = mined.commentsRead;
+  } catch {
+    commentDecisions = [];
+    commentsRead = 0;
+  }
+
   // Coded diagnostics only (counts and scores, never page/issue text): they
   // make a live "0 matches" readable in `forge logs` without exposing data.
   // Claim counts/values per document explain a vanished contradiction
@@ -366,6 +529,8 @@ export async function loadDiscovery(
       linkedDocs: withIssue.length - 1 - readable.length,
       discovery: discovery.length,
       contradictions: contradictions.length,
+      commentDecisions: commentDecisions.length,
+      commentsRead,
       probeScores: probe.map((m) => ({ src: m.sourceId, score: m.score, terms: m.matchedTerms })),
       scores: discovery.map((m) => m.score),
       matchedTerms: discovery.map((m) => m.matchedTerms.length),
@@ -380,5 +545,7 @@ export async function loadDiscovery(
     candidatesSkipped: skipped,
     discovery,
     contradictions,
+    commentDecisions,
+    commentsRead,
   };
 }

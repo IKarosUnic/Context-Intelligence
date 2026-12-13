@@ -32,6 +32,7 @@ export const ROVO_MCP_TOOLS = [
   "explain-section-diff",
   "get-agent-handoff-package",
   "propose-implementation-sync",
+  "list-comment-decisions",
 ] as const;
 export type RovoMcpTool = (typeof ROVO_MCP_TOOLS)[number];
 
@@ -299,6 +300,19 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
         createdAt,
       });
     }
+    case "list-comment-decisions": {
+      if (typeof payload.issueKey !== "string") {
+        throw new Error("issueKey is required");
+      }
+      const commentsRead = typeof payload.commentsRead === "number" ? payload.commentsRead : 0;
+      const decisions = Array.isArray(payload.decisions) ? payload.decisions : [];
+      return {
+        issueKey: payload.issueKey,
+        commentsRead,
+        ...(payload.commentsUnavailable === true ? { commentsUnavailable: true } : {}),
+        decisions,
+      };
+    }
     default:
       throw new Error(`unknown tool ${tool}`);
   }
@@ -354,6 +368,7 @@ export const ROVO_TOOL_DESCRIPTIONS: Record<RovoMcpTool, string> = {
   "explain-section-diff": "Read-only structural diff of two versions of one page, by section.",
   "get-agent-handoff-package": "Hydrated issue handoff: summary, requirements, contradictions and code matches for external agents.",
   "propose-implementation-sync": "Validates changed files against Graphify and prepares human-approved Jira/Confluence sync proposals.",
+  "list-comment-decisions": "Read-only normative decisions rescued from accessible Jira comments against linked Confluence pages.",
 };
 
 export { extractRequirementsTool };

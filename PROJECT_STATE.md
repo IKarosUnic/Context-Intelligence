@@ -189,3 +189,22 @@ Not verified — this terminal has no Forge login; owner capture pending
 
 Detail: `PROJECT_EVIDENCE.md`, `PROJECT_VALIDATION.md`. History:
 `TASK_2_LOCAL_INFRASTRUCTURE_STATUS.md`, `TASK_2_PHASE_A_*_REPORT.md`.
+
+## Implemented + Tested (P4 block, 13 Dec 2026)
+
+- Comment decision mining (`src/core/commentDecisions.ts`, `src/adapters/discoveryContext.ts`):
+  reads Jira issue comments via `api.asUser().requestJira(/rest/api/3/issue/{key}/comment)`,
+  reuses `contradictions.ts` to extract `contradicts` and `extends` decisions against
+  `asUser()`-verified linked Confluence pages, and inserts decisions non-destructively
+  with escaped markup and `[ci-decision:<id>]` idempotency marker via
+  `promoteCommentToConfluence` (`src/adapters/confluenceWriter.ts`).
+- Cascade multi-ticket AC remediation (`src/rovo/remediation.ts`, `src/adapters/batchSync.ts`):
+  `batch-sync-impacted-issues` finds accessible active issues linked to a Confluence
+  `sourceId`, hides/counts inaccessible ones, skips `done` issues, previews diffs,
+  and applies idempotent `asUser()` Acceptance Criteria updates only after `approved: true`.
+- Manifest / Rovo MCP / UI: added `list-comment-decisions` (GET),
+  `promote-comment-to-confluence` (UPDATE), and `batch-sync-impacted-issues` (UPDATE)
+  to `manifest.yml`, `src/rovo/mcp.ts`, `src/events/rovoAction.ts`, and
+  `src/resolvers/actions.ts`. Added `Decisiones en comentarios` tab in `DiscoveryPanel.tsx`
+  and `Sincronizar tickets afectados` cascade controls in `TeamRadar.tsx`.
+- Live browser checks: Not verified in this session.

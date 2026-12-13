@@ -405,6 +405,91 @@ modules:
         entityName: proposal
         outputType: OBJECT
         outputDomain: context
+    - key: list-comment-decisions
+      function: ci-rovo-action
+      name: List comment decisions
+      description: Read-only extraction of normative decisions from accessible Jira comments that contradict or extend linked Confluence pages.
+      actionVerb: GET
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key, for example PROJ-42.
+          type: string
+      outputs:
+        decisions:
+          description: Rescued comment decisions with verified evidence ids and target Confluence page blocks.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: decisions
+        outputType: OBJECT
+        outputDomain: context
+    - key: promote-comment-to-confluence
+      function: ci-rovo-action
+      name: Promote comment decision to Confluence
+      description: Inserts a rescued Jira comment decision (with author, date, issue link and evidence) into a linked Confluence page via asUser() without deleting existing content. Needs explicit approval and an operation key.
+      actionVerb: UPDATE
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key where the decision comment lives.
+          type: string
+        decisionId:
+          title: Decision id
+          description: Deterministic decision id returned by list-comment-decisions (cd:...).
+          type: string
+        pageId:
+          title: Page id
+          description: Numeric Confluence page id matching the decision target.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Stable key for this operation. A repeat with the same key does nothing.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+      outputs:
+        promotion:
+          description: Update result with new Confluence version number and diff preview, or a coded failure.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: promotion
+        outputType: OBJECT
+        outputDomain: content
+    - key: batch-sync-impacted-issues
+      function: ci-rovo-action
+      name: Batch sync impacted issues
+      description: Updates Acceptance Criteria for accessible Jira issues linked to an updated Confluence page. Always executes asUser() and requires explicit approval.
+      actionVerb: UPDATE
+      inputs:
+        sourceId:
+          title: Source id
+          description: Confluence page source id (page:12345) or numeric page id.
+          type: string
+        approved:
+          title: Approved by the user
+          description: Must be true. The action refuses anything else.
+          type: boolean
+        issueKeys:
+          title: Issue keys
+          description: Optional comma-separated list of Jira issue keys to restrict the batch update.
+          type: string
+        operationKey:
+          title: Operation key
+          description: Optional stable key for the batch operation.
+          type: string
+      outputs:
+        batch:
+          description: Per-issue update results, skipped counts and suppressed count.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: batch
+        outputType: OBJECT
+        outputDomain: context
 
   # L3: the Rovo agent and its MCP server expose the read actions, the write
   # actions and the handoff package.
@@ -432,6 +517,9 @@ modules:
         - apply-confluence-section-patch
         - get-agent-handoff-package
         - propose-implementation-sync
+        - list-comment-decisions
+        - promote-comment-to-confluence
+        - batch-sync-impacted-issues
   rovo:mcp:
     - key: ci-mcp-server
       name: Context Intelligence
@@ -447,6 +535,9 @@ modules:
         - apply-confluence-section-patch
         - get-agent-handoff-package
         - propose-implementation-sync
+        - list-comment-decisions
+        - promote-comment-to-confluence
+        - batch-sync-impacted-issues
 
 resources:
   - key: main-custom-ui

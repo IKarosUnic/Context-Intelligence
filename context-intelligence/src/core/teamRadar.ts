@@ -178,21 +178,32 @@ function applyTeamRadarInner(ctx: TeamGivenContext, viewRole: TeamRoleView | nul
       driftedCount: data.drifted,
       contradictionCount: 0,
       bottleneck: bottleneckEntry,
-      coordinationGaps: data.issueKeys
-        .flatMap(ik => ctx.tasks.find(t => t.issueKey === ik))
-        .filter((t): t is TeamRadarTask => t !== undefined)
-        .flatMap(t => {
-          if (t.statusCategory !== "done" && t.assigneeAccountId && busyAccounts.has(t.assigneeAccountId)) {
-            return [{
-              issueKey: t.issueKey,
-              kind: "coordination",
-              reason: `Active task ${t.issueKey} is assigned to a busy account (${t.assigneeAccountId}).`,
-              evidenceIds: [],
-              sourceId: undefined,
-            } as TeamRadarCoordinationGap];
-          }
-          return [];
-        }),
+      coordinationGaps: [
+        ...data.issueKeys
+          .flatMap(ik => ctx.tasks.find(t => t.issueKey === ik))
+          .filter((t): t is TeamRadarTask => t !== undefined)
+          .flatMap(t => {
+            if (t.statusCategory !== "done" && t.assigneeAccountId && busyAccounts.has(t.assigneeAccountId)) {
+              return [{
+                issueKey: t.issueKey,
+                kind: "coordination",
+                reason: `Active task ${t.issueKey} is assigned to a busy account (${t.assigneeAccountId}).`,
+                evidenceIds: [],
+                sourceId: undefined,
+              } as TeamRadarCoordinationGap];
+            }
+            return [];
+          }),
+        ...ctx.activeRequirementGaps
+          .filter(r => data.issueKeys.includes(r.issueKey))
+          .map(r => ({
+            issueKey: r.issueKey,
+            kind: "requirementChange",
+            reason: `Task ${r.issueKey} has a pending requirement change from ${r.sourceId || "a linked page"}.`,
+            evidenceIds: [...r.evidenceIds],
+            sourceId: r.sourceId || undefined,
+          })),
+      ],
     });
   }
   projects.sort((a, b) => (a.projectKey < b.projectKey ? -1 : 1));

@@ -29,8 +29,11 @@ import {
   type RemediationKind,
 } from "../rovo/remediation";
 import { contradictionsBetween } from "../core/contradictions";
-import { loadCodeIndex } from "../adapters/codeIndex";
-import { relatedCodeModules } from "../core/codeContext";
+import { loadCodeIndex, type StoredCodeIndex } from "../adapters/codeIndex";
+import { relatedCodeModules, type CodeIndex } from "../core/codeContext";
+import { saveImplementationSyncProposal } from "../adapters/implementationSync";
+import type { ImplementationSyncProposal } from "../core/impact";
+import type { SectionDocument } from "../core/adfDiff";
 
 /**
  * Real user-identity read. Forge throws or returns a non-ok status when the
@@ -81,6 +84,8 @@ export interface RovoActionDeps {
   now?: () => string;
   /** Injectable for tests; the real check is one `asUser` read. */
   asUserCheck?: () => Promise<boolean>;
+  loadCodeIndex?: (cloudId: string) => Promise<StoredCodeIndex | null>;
+  saveSyncProposal?: (cloudId: string, proposal: ImplementationSyncProposal) => Promise<{ ok: boolean }>;
 }
 
 /** L8: the only write actions. Each one needs an explicit approval. */
@@ -115,6 +120,7 @@ const HYDRATED_TOOLS = new Set([
   "detect-temporal-drift",
   "explain-section-diff",
   "get-agent-handoff-package",
+  "propose-implementation-sync",
 ]);
 
 /**
@@ -354,9 +360,12 @@ export async function handleRovoAction(
   let hydrated: HydratedIssueContext | null = null;
 
   const issueKey = issueKeyFrom(args);
+  if (tool === "propose-implementation-sync" && issueKey === null) {
+    return { ok: false, tool, reason: "INVALID_INPUT" };
+  }
+  const nowIso = (deps.now ?? (() => new Date().toISOString()))();
   if (issueKey !== null && HYDRATED_TOOLS.has(tool)) {
     const hydrate = deps.hydrate ?? loadIssueContextDetailed;
-    const nowIso = (deps.now ?? (() => new Date().toISOString()))();
     try {
       hydrated = await hydrate({
         issueKey,
@@ -430,11 +439,61 @@ export async function handleRovoAction(
           contradictions,
           codeMatches,
           profile: hydrated.profile ?? null,
+          preFlight: hydrated.response.preFlight ?? null,
         };
       } else {
         const base = hydratedPayload(tool, hydrated, args) ?? args;
         toolArgs = { ...base, contradictions };
       }
+    } else if (tool === "propose-implementation-sync") {
+      const summary =
+        typeof args["implementationSummary"] === "string" ? args["implementationSummary"].trim() : "";
+      if (summary.length === 0) {
+        return { ok: false, tool, reason: "INVALID_INPUT" };
+      }
+      const rawFiles = args["changedFiles"];
+      const changedFiles = Array.isArray(rawFiles)
+        ? rawFiles.filter((f): f is string => typeof f === "string")
+        : typeof rawFiles === "string"
+          ? rawFiles
+              .split(/[\r\n,]+/)
+              .map((s) => s.trim())
+              .filter((s) => s.length > 0)
+          : [];
+      let loadedIndex: CodeIndex | null = null;
+      try {
+        const stored = await (deps.loadCodeIndex ?? loadCodeIndex)(cloudId);
+        loadedIndex = stored?.index ?? null;
+      } catch {
+        loadedIndex = null;
+      }
+      const verifiedLinkedDocs: Array<{ sourceId: string; document: SectionDocument }> = [];
+      const linked = hydrated.linkedDocuments ?? [];
+      if (linked.length > 0) {
+        for (const doc of linked) {
+          if (hydrated.verifiedSourceIds.has(doc.sourceId)) {
+            verifiedLinkedDocs.push(doc);
+          }
+        }
+      } else {
+        for (const tree of hydrated.sectionTrees) {
+          if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
+            verifiedLinkedDocs.push({
+              sourceId: tree.sourceId,
+              document: tree.after ?? { sections: [], truncated: false },
+            });
+          }
+        }
+      }
+      toolArgs = {
+        issueKey: hydrated.response.issue.key,
+        changedFiles,
+        implementationSummary: summary,
+        codeIndex: loadedIndex,
+        linkedDocuments: verifiedLinkedDocs,
+        verifiedEvidenceIds: [...hydrated.verifiedSourceIds],
+        createdAt: nowIso,
+      };
     } else {
       toolArgs = hydratedPayload(tool, hydrated, args) ?? args;
     }
@@ -456,6 +515,17 @@ export async function handleRovoAction(
   // L7: a caller can see how much verified evidence was suppressed, never what
   // it was. Counts only, no id, title or path.
   const result = outcome.invocation.result;
+  if (tool === "propose-implementation-sync" && isRecord(result)) {
+    const proposal = result as unknown as ImplementationSyncProposal;
+    const saved = await (deps.saveSyncProposal ?? saveImplementationSyncProposal)(cloudId, proposal);
+    return {
+      ok: true,
+      invocation: {
+        ...outcome.invocation,
+        result: { ...proposal, storedForPanelApproval: saved.ok },
+      },
+    };
+  }
   const counts =
     tool === "get-issue-context-brief"
       ? {

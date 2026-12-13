@@ -15,6 +15,11 @@ import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
 import type { BlastView, BlockDiffView, BriefView } from "./context";
 import {
+  simulateWhatIfDownstream,
+  type WhatIfNodeRisk,
+  type WhatIfSimulationResult,
+} from "../../../../src/core/impact";
+import {
   NODE_KIND_META,
   NODE_STATUS_META,
   buildGuidedWorkflowSteps,
@@ -145,14 +150,25 @@ type ContextFlowNodeData = {
   diagramNode: DiagramNode;
   selected: boolean;
   dimmed: boolean;
+  whatIfRisk?: WhatIfNodeRisk;
 };
 
 type ContextFlowNodeType = Node<ContextFlowNodeData, "contextNode">;
+
+const WHAT_IF_META: Record<
+  WhatIfNodeRisk,
+  { label: string; border: string; bg: string; fg: string }
+> = {
+  origin: { label: "Simulado", border: "#6554C0", bg: "#EAE6FF", fg: "#403294" },
+  drift_risk: { label: "Riesgo deriva", border: "#FF8B00", bg: "#FFFAE6", fg: "#974F0C" },
+  blocked_risk: { label: "Bloqueo", border: "#DE350B", bg: "#FFEBE6", fg: "#BF2600" },
+};
 
 function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
   const n = data.diagramNode;
   const kindMeta = NODE_KIND_META[n.kind];
   const statusMeta = NODE_STATUS_META[n.status];
+  const riskMeta = data.whatIfRisk ? WHAT_IF_META[data.whatIfRisk] : null;
   const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 24);
   const subText = n.restricted
     ? `${n.suppressedCount ?? 1} hidden via asUser()`
@@ -169,14 +185,14 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
         width: FLOW_NODE_WIDTH,
         height: FLOW_NODE_HEIGHT,
         borderRadius: 6,
-        background: data.selected ? "#FFFFFF" : kindMeta.surface,
-        border: `${data.selected ? 2 : 1.2}px ${n.restricted ? "dashed" : "solid"} ${
-          data.selected ? "#0052CC" : kindMeta.border
+        background: riskMeta ? riskMeta.bg : data.selected ? "#FFFFFF" : kindMeta.surface,
+        border: `${riskMeta || data.selected ? 2 : 1.2}px ${n.restricted ? "dashed" : "solid"} ${
+          riskMeta ? riskMeta.border : data.selected ? "#0052CC" : kindMeta.border
         }`,
-        borderLeft: `4px solid ${kindMeta.accent}`,
+        borderLeft: `4px solid ${riskMeta ? riskMeta.border : kindMeta.accent}`,
         padding: "8px 10px 8px 10px",
         boxSizing: "border-box",
-        opacity: data.dimmed ? 0.52 : 1,
+        opacity: data.dimmed ? 0.35 : 1,
         fontFamily: FONT_SANS,
         cursor: "pointer",
         display: "flex",
@@ -199,13 +215,13 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
             fontWeight: 600,
             padding: "1px 6px",
             borderRadius: 999,
-            background: statusMeta.bg,
-            color: statusMeta.fg,
-            border: `1px solid ${statusMeta.border}`,
+            background: riskMeta ? riskMeta.bg : statusMeta.bg,
+            color: riskMeta ? riskMeta.fg : statusMeta.fg,
+            border: `1px solid ${riskMeta ? riskMeta.border : statusMeta.border}`,
             whiteSpace: "nowrap",
           }}
         >
-          {statusMeta.label}
+          {riskMeta ? riskMeta.label : statusMeta.label}
         </span>
       </div>
       <div
@@ -249,6 +265,7 @@ function buildReactFlowGraph(
   edges: DiagramEdge[],
   selection: SelectionState,
   connectedNodeIds: Set<string>,
+  whatIfSimulation: WhatIfSimulationResult | null,
 ): { flowNodes: ContextFlowNodeType[]; flowEdges: Edge[] } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
@@ -270,11 +287,29 @@ function buildReactFlowGraph(
   }
   dagre.layout(g);
 
+  const riskByNode = new Map<string, WhatIfNodeRisk>();
+  const impactedNodes = new Set<string>();
+  const impactedEdges = new Set<string>();
+  if (whatIfSimulation) {
+    riskByNode.set(whatIfSimulation.originNodeId, "origin");
+    for (const id of whatIfSimulation.impactedNodeIds) {
+      impactedNodes.add(id);
+    }
+    for (const a of whatIfSimulation.affected) {
+      riskByNode.set(a.id, a.risk);
+    }
+    for (const eid of whatIfSimulation.impactedEdgeIds) {
+      impactedEdges.add(eid);
+    }
+  }
+
   const flowNodes: ContextFlowNodeType[] = nodes.map((n) => {
     const pos = g.node(n.id) as { x: number; y: number } | undefined;
     const isSelected = selection?.kind === "node" && selection.id === n.id;
-    const isDimmed =
-      selection !== null && connectedNodeIds.size > 0 && !connectedNodeIds.has(n.id);
+    const whatIfRisk = riskByNode.get(n.id);
+    const isDimmed = whatIfSimulation
+      ? impactedNodes.size > 0 && !impactedNodes.has(n.id)
+      : selection !== null && connectedNodeIds.size > 0 && !connectedNodeIds.has(n.id);
     return {
       id: n.id,
       type: "contextNode",
@@ -286,6 +321,7 @@ function buildReactFlowGraph(
         diagramNode: n,
         selected: isSelected,
         dimmed: isDimmed,
+        ...(whatIfRisk ? { whatIfRisk } : {}),
       },
       draggable: false,
       selectable: true,
@@ -296,32 +332,48 @@ function buildReactFlowGraph(
     const isSelected = selection?.kind === "edge" && selection.id === e.id;
     const isConnected =
       selection?.kind === "node" && (e.from === selection.id || e.to === selection.id);
+    const isWhatIfEdge = whatIfSimulation !== null && impactedEdges.has(e.id);
+    const targetRisk = riskByNode.get(e.to);
     const isRestricted = e.linkLabel === "restricted";
-    const stroke =
-      isSelected || isConnected ? "#0052CC" : isRestricted ? "#8993A4" : "#5E6C84";
-    const opacity = selection && !isSelected && !isConnected ? 0.4 : 1;
+    const stroke = isWhatIfEdge
+      ? targetRisk === "blocked_risk"
+        ? "#DE350B"
+        : "#FF8B00"
+      : isSelected || isConnected
+        ? "#0052CC"
+        : isRestricted
+          ? "#8993A4"
+          : "#5E6C84";
+    const opacity = whatIfSimulation
+      ? isWhatIfEdge
+        ? 1
+        : 0.25
+      : selection && !isSelected && !isConnected
+        ? 0.4
+        : 1;
     return {
       id: e.id,
       source: e.from,
       target: e.to,
       type: "smoothstep",
+      animated: isWhatIfEdge,
       label: truncateText(e.linkLabel, 20),
       labelStyle: {
         fontFamily: FONT_SANS,
         fontSize: 9.5,
         fontWeight: 600,
-        fill: isSelected || isConnected ? "#0747A6" : "#42526E",
+        fill: isWhatIfEdge ? stroke : isSelected || isConnected ? "#0747A6" : "#42526E",
       },
       labelBgStyle: {
-        fill: isSelected ? "#DEEBFF" : "#FFFFFF",
-        stroke: isSelected || isConnected ? "#4C9AFF" : "#DFE1E6",
+        fill: isWhatIfEdge ? "#FFFAE6" : isSelected ? "#DEEBFF" : "#FFFFFF",
+        stroke: isWhatIfEdge ? stroke : isSelected || isConnected ? "#4C9AFF" : "#DFE1E6",
         strokeWidth: 1,
       },
       labelBgPadding: [6, 3] as [number, number],
       labelBgBorderRadius: 9,
       style: {
         stroke,
-        strokeWidth: isSelected || isConnected ? 2 : 1.5,
+        strokeWidth: isWhatIfEdge || isSelected || isConnected ? 2.2 : 1.5,
         strokeDasharray: isRestricted ? "4 3" : undefined,
         opacity,
       },
@@ -377,9 +429,14 @@ function BlockDiffViewer({ diffs }: { diffs: BlockDiffView[] }) {
 export function CausalTracer(props: CausalTracerProps) {
   const [viewMode, setViewMode] = useState<"graph" | "workflow">("graph");
   const [selection, setSelection] = useState<SelectionState>(null);
+  const [whatIfActive, setWhatIfActive] = useState(false);
 
   const profileLabel = resolveProfileLabel(props.role ?? "developer", props.familiarity);
   const nodeById = useMemo(() => new Map(props.nodes.map((n) => [n.id, n])), [props.nodes]);
+  const simulatableNodes = useMemo(
+    () => props.nodes.filter((n) => !n.restricted),
+    [props.nodes],
+  );
 
   const effectiveSelection: SelectionState = useMemo(() => {
     if (selection?.kind === "node" && nodeById.has(selection.id)) {
@@ -391,6 +448,28 @@ export function CausalTracer(props: CausalTracerProps) {
     const defaultNode = props.nodes.find((n) => n.kind === "current") ?? props.nodes[0];
     return defaultNode ? { kind: "node", id: defaultNode.id } : null;
   }, [selection, nodeById, props.edges, props.nodes]);
+
+  const whatIfOriginId = useMemo(() => {
+    if (!whatIfActive) return null;
+    if (
+      effectiveSelection?.kind === "node" &&
+      !nodeById.get(effectiveSelection.id)?.restricted
+    ) {
+      return effectiveSelection.id;
+    }
+    const preferred =
+      simulatableNodes.find((n) => n.kind === "spec" || n.kind === "code") ??
+      simulatableNodes[0];
+    return preferred?.id ?? null;
+  }, [whatIfActive, effectiveSelection, nodeById, simulatableNodes]);
+
+  const whatIfSimulation = useMemo(
+    () =>
+      whatIfActive && whatIfOriginId !== null
+        ? simulateWhatIfDownstream(props.nodes, props.edges, whatIfOriginId)
+        : null,
+    [whatIfActive, whatIfOriginId, props.nodes, props.edges],
+  );
 
   const selectedNode =
     effectiveSelection?.kind === "node" ? (nodeById.get(effectiveSelection.id) ?? null) : null;
@@ -423,8 +502,15 @@ export function CausalTracer(props: CausalTracerProps) {
   }, [effectiveSelection, props.edges]);
 
   const { flowNodes, flowEdges } = useMemo(
-    () => buildReactFlowGraph(props.nodes, props.edges, effectiveSelection, connectedNodeIds),
-    [props.nodes, props.edges, effectiveSelection, connectedNodeIds],
+    () =>
+      buildReactFlowGraph(
+        props.nodes,
+        props.edges,
+        effectiveSelection,
+        connectedNodeIds,
+        whatIfSimulation,
+      ),
+    [props.nodes, props.edges, effectiveSelection, connectedNodeIds, whatIfSimulation],
   );
 
   const steps = useMemo(() => props.workflowSteps ?? [], [props.workflowSteps]);
@@ -483,11 +569,103 @@ export function CausalTracer(props: CausalTracerProps) {
               Flujo Guiado por Rol
             </button>
           </div>
+          <button
+            type="button"
+            aria-pressed={whatIfActive}
+            onClick={() => {
+              const next = !whatIfActive;
+              setWhatIfActive(next);
+              if (next) {
+                setViewMode("graph");
+                const preferred =
+                  simulatableNodes.find((n) => n.kind === "spec" || n.kind === "code") ??
+                  simulatableNodes[0];
+                if (preferred && selection?.kind !== "node") {
+                  setSelection({ kind: "node", id: preferred.id });
+                }
+              }
+            }}
+            style={{
+              ...styles.exportBtn,
+              ...(whatIfActive
+                ? {
+                    background: "#EAE6FF",
+                    borderColor: "#6554C0",
+                    color: "#403294",
+                  }
+                : {}),
+            }}
+          >
+            Simular cambio
+          </button>
           <button type="button" onClick={handleExport} style={styles.exportBtn}>
             Export visual map
           </button>
         </div>
       </div>
+
+      {viewMode === "graph" && whatIfActive && whatIfSimulation && (
+        <div
+          aria-label="What-If downstream simulator"
+          style={{
+            marginBottom: 10,
+            padding: "8px 10px",
+            borderRadius: 6,
+            border: "1px solid #998DD9",
+            background: "#F4F5F7",
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+          }}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+            <strong style={{ fontSize: 12, color: "#403294" }}>Simulador What-If:</strong>
+            <select
+              aria-label="Nodo origen para simular cambio"
+              value={whatIfOriginId ?? ""}
+              onChange={(e) => setSelection({ kind: "node", id: e.target.value })}
+              style={{
+                fontSize: 11,
+                padding: "4px 6px",
+                borderRadius: 4,
+                border: "1px solid #C1C7D0",
+                background: "#FFFFFF",
+                color: "#172B4D",
+              }}
+            >
+              {simulatableNodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  [{NODE_KIND_META[n.kind].label}] {truncateText(n.label, 42)}
+                </option>
+              ))}
+            </select>
+            <span style={{ fontSize: 11.5, color: "#172B4D" }}>{whatIfSimulation.summary}</span>
+          </div>
+          {whatIfSimulation.affected.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+              {whatIfSimulation.affected.map((item) => {
+                const m = WHAT_IF_META[item.risk];
+                return (
+                  <span
+                    key={item.id}
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      padding: "2px 7px",
+                      borderRadius: 999,
+                      background: m.bg,
+                      color: m.fg,
+                      border: `1px solid ${m.border}`,
+                    }}
+                  >
+                    {truncateText(item.label, 28)} · {m.label}
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {viewMode === "graph" ? (
         <div style={styles.split}>

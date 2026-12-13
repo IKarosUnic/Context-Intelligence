@@ -27,6 +27,7 @@ export type DiagramNodeKind =
   | "blocker"
   | "current"
   | "downstream"
+  | "code"
   | "restricted";
 
 export type DiagramNodeStatus =
@@ -140,6 +141,12 @@ export const NODE_KIND_META: Record<
     accent: "#00875A",
     surface: "#FFFFFF",
     border: "#C1C7D0",
+  },
+  code: {
+    label: "Code Module",
+    accent: "#0E7C7B",
+    surface: "#F2FBF9",
+    border: "#99E2D8",
   },
   restricted: {
     label: "Restricted",
@@ -281,9 +288,9 @@ export function buildContextDiagramFromIssue(data: IssueContextView): {
 
   const issueId = data.issue?.key || "current-issue";
   const hasDrift = Array.isArray(data.temporalDrift) && data.temporalDrift.length > 0;
-  const hasContradiction = data.gaps.some((g) =>
-    `${g.gapType} ${g.ruleId}`.toLowerCase().includes("contradiction"),
-  );
+  const hasContradiction =
+    data.gaps.some((g) => `${g.gapType} ${g.ruleId}`.toLowerCase().includes("contradiction")) ||
+    (data.contradictions?.length ?? 0) > 0;
 
   const currentStatus: DiagramNodeStatus =
     data.assessment?.state === "ready" && !hasDrift && !hasContradiction
@@ -397,6 +404,28 @@ export function buildContextDiagramFromIssue(data: IssueContextView): {
     }
   }
 
+  for (const hit of data.contradictions ?? []) {
+    for (const s of [hit.sourceA, hit.sourceB]) {
+      if (!s.sourceId || s.sourceId === `jira:${issueId}` || s.sourceId === issueId) {
+        continue;
+      }
+      const evId = s.blockHash ? `${s.sourceId}#${s.blockHash}` : s.sourceId;
+      addNode({
+        id: s.sourceId,
+        label:
+          s.headingPath.length > 0
+            ? `${s.sourceId}: ${s.headingPath.join(" / ")}`
+            : s.sourceId,
+        kind: classifyEvidenceKind(s.sourceId, s.headingPath.join(" "), "confluencePage"),
+        status: "contradiction",
+        sourceId: s.sourceId,
+        ...(s.blockHash ? { blockHash: s.blockHash, hash: s.blockHash } : {}),
+        sectionPath: s.headingPath,
+      });
+      addEdge(s.sourceId, issueId, "contradiction", [evId]);
+    }
+  }
+
   for (const item of data.blastRadius?.affected ?? []) {
     const downId = item.entityId;
     if (!downId || downId === issueId) {
@@ -412,6 +441,19 @@ export function buildContextDiagramFromIssue(data: IssueContextView): {
     });
     const evIds = item.path.map((p) => p.evidenceSourceId).filter((s) => s.length > 0);
     addEdge(issueId, downId, edgeType, evIds.length > 0 ? [...new Set(evIds)] : undefined);
+  }
+
+  for (const mod of data.codeMatches ?? []) {
+    const codeNodeId = `code:${mod.path}`;
+    addNode({
+      id: codeNodeId,
+      label: mod.path,
+      kind: "code",
+      status: "verified",
+      sourceId: mod.path,
+      ...(mod.symbols.length > 0 ? { sectionPath: mod.symbols.slice(0, 4) } : {}),
+    });
+    addEdge(issueId, codeNodeId, "implements");
   }
 
   if (data.suppressedEvidenceCount > 0) {
@@ -740,6 +782,7 @@ function columnForKind(kind: DiagramNodeKind): number {
     case "current":
       return 2;
     case "downstream":
+    case "code":
       return 3;
   }
 }

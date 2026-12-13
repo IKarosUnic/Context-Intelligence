@@ -117,6 +117,51 @@ export type ProfileViewView =
       note: string;
     };
 
+export type PreFlightStatusView = "clear_to_code" | "hold_conflicts" | "hold_unreviewed_drift";
+
+export interface PreFlightView {
+  status: PreFlightStatusView;
+  label: string;
+  headline: string;
+  reasons: string[];
+  conflictCount: number;
+  driftCount: number;
+  blockingGapCount: number;
+  suppressedCount: number;
+}
+
+export interface ConfluenceSyncPatchProposalView {
+  pageId: string;
+  sourceId: string;
+  headingPath: string[];
+  targetBlockHash: string;
+  currentText: string;
+  proposedReplacementText: string;
+  evidenceIds: string[];
+}
+
+export interface ImplementationSyncProposalView {
+  proposalId: string;
+  issueKey: string;
+  createdAt: string;
+  requiresUserApproval: boolean;
+  autoApplied: boolean;
+  implementationSummary: string;
+  fileValidation: {
+    indexAvailable: boolean;
+    verifiedFiles: Array<{ path: string; symbols: string[] }>;
+    unindexedFiles: string[];
+    invalidPaths: string[];
+  };
+  jiraProposal: {
+    issueKey: string;
+    proposedNote: string;
+    proposedCriteria: string[];
+    evidenceIds: string[];
+  };
+  confluenceProposals: ConfluenceSyncPatchProposalView[];
+}
+
 export interface IssueContextView {
   issue: { key: string; summary: string | null; url: string; updatedAt: string } | null;
   assessment: AssessmentView | null;
@@ -137,6 +182,9 @@ export interface IssueContextView {
   profile?: { activeRole?: string; familiarity?: string; density?: string; enabled?: boolean } | null;
   profileView?: ProfileViewView | null;
   codeMatches?: CodeMatchView[];
+  contradictions?: ContradictionView[];
+  preFlight?: PreFlightView;
+  pendingSyncProposals?: ImplementationSyncProposalView[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -346,6 +394,92 @@ function parseAssessment(record: Record<string, unknown>) {
   };
 }
 
+function parsePreFlight(value: unknown): PreFlightView | undefined {
+  if (!isRecord(value)) return undefined;
+  const s = value["status"];
+  if (s !== "clear_to_code" && s !== "hold_conflicts" && s !== "hold_unreviewed_drift") {
+    return undefined;
+  }
+  return {
+    status: s,
+    label: String(value["label"] ?? ""),
+    headline: String(value["headline"] ?? ""),
+    reasons: Array.isArray(value["reasons"])
+      ? value["reasons"].filter((r): r is string => typeof r === "string")
+      : [],
+    conflictCount: typeof value["conflictCount"] === "number" ? value["conflictCount"] : 0,
+    driftCount: typeof value["driftCount"] === "number" ? value["driftCount"] : 0,
+    blockingGapCount: typeof value["blockingGapCount"] === "number" ? value["blockingGapCount"] : 0,
+    suppressedCount: typeof value["suppressedCount"] === "number" ? value["suppressedCount"] : 0,
+  };
+}
+
+function parseSyncProposals(value: unknown): ImplementationSyncProposalView[] {
+  if (!Array.isArray(value)) return [];
+  const out: ImplementationSyncProposalView[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const proposalId = typeof raw["proposalId"] === "string" ? raw["proposalId"] : "";
+    const issueKey = typeof raw["issueKey"] === "string" ? raw["issueKey"] : "";
+    const summary = typeof raw["implementationSummary"] === "string" ? raw["implementationSummary"] : "";
+    if (!proposalId || !issueKey) continue;
+    const fv = isRecord(raw["fileValidation"]) ? raw["fileValidation"] : {};
+    const jp = isRecord(raw["jiraProposal"]) ? raw["jiraProposal"] : {};
+    const cp = Array.isArray(raw["confluenceProposals"])
+      ? raw["confluenceProposals"].filter(isRecord).map((p) => ({
+          pageId: String(p["pageId"] ?? ""),
+          sourceId: String(p["sourceId"] ?? ""),
+          headingPath: Array.isArray(p["headingPath"])
+            ? p["headingPath"].filter((h): h is string => typeof h === "string")
+            : [],
+          targetBlockHash: String(p["targetBlockHash"] ?? ""),
+          currentText: String(p["currentText"] ?? ""),
+          proposedReplacementText: String(p["proposedReplacementText"] ?? ""),
+          evidenceIds: Array.isArray(p["evidenceIds"])
+            ? p["evidenceIds"].filter((id): id is string => typeof id === "string")
+            : [],
+        })).filter((p) => p.pageId.length > 0 && p.targetBlockHash.length > 0)
+      : [];
+    out.push({
+      proposalId,
+      issueKey,
+      createdAt: String(raw["createdAt"] ?? ""),
+      requiresUserApproval: raw["requiresUserApproval"] !== false,
+      autoApplied: raw["autoApplied"] === true,
+      implementationSummary: summary,
+      fileValidation: {
+        indexAvailable: fv["indexAvailable"] === true,
+        verifiedFiles: Array.isArray(fv["verifiedFiles"])
+          ? fv["verifiedFiles"].filter(isRecord).map((f) => ({
+              path: String(f["path"] ?? ""),
+              symbols: Array.isArray(f["symbols"])
+                ? f["symbols"].filter((sym): sym is string => typeof sym === "string")
+                : [],
+            })).filter((f) => f.path.length > 0)
+          : [],
+        unindexedFiles: Array.isArray(fv["unindexedFiles"])
+          ? fv["unindexedFiles"].filter((u): u is string => typeof u === "string")
+          : [],
+        invalidPaths: Array.isArray(fv["invalidPaths"])
+          ? fv["invalidPaths"].filter((u): u is string => typeof u === "string")
+          : [],
+      },
+      jiraProposal: {
+        issueKey: String(jp["issueKey"] ?? issueKey),
+        proposedNote: String(jp["proposedNote"] ?? ""),
+        proposedCriteria: Array.isArray(jp["proposedCriteria"])
+          ? jp["proposedCriteria"].filter((c): c is string => typeof c === "string")
+          : [],
+        evidenceIds: Array.isArray(jp["evidenceIds"])
+          ? jp["evidenceIds"].filter((id): id is string => typeof id === "string")
+          : [],
+      },
+      confluenceProposals: cp,
+    });
+  }
+  return out;
+}
+
 /** Validate the resolver response. Throws rather than render invented data. */
 export function parseIssueContext(value: unknown): IssueContextView {
   if (!isRecord(value) || !Array.isArray(value["gaps"])) {
@@ -353,6 +487,26 @@ export function parseIssueContext(value: unknown): IssueContextView {
   }
   const assessment = isRecord(value["assessment"]) ? value["assessment"] : null;
   const state = assessment?.["state"];
+  const preFlight = parsePreFlight(value["preFlight"]);
+  const contradictions = Array.isArray(value["contradictions"])
+    ? value["contradictions"]
+        .filter(isRecord)
+        .map((item) => {
+          const a = side(item["sourceA"]);
+          const b = side(item["sourceB"]);
+          if (a === null || b === null) return null;
+          return {
+            id: String(item["id"] ?? ""),
+            subject: String(item["subject"] ?? ""),
+            kind: String(item["kind"] ?? ""),
+            sourceA: a,
+            sourceB: b,
+            reason: String(item["reason"] ?? ""),
+          };
+        })
+        .filter((item): item is ContradictionView => item !== null)
+    : [];
+  const pendingSyncProposals = parseSyncProposals(value["pendingSyncProposals"]);
 
   return {
     issue: isRecord(value["issue"])
@@ -403,6 +557,9 @@ export function parseIssueContext(value: unknown): IssueContextView {
           ...(typeof item["description"] === "string" ? { description: item["description"] } : {}),
         })).filter((item) => item.path.length > 0)
       : [],
+    ...(contradictions.length > 0 ? { contradictions } : {}),
+    ...(preFlight !== undefined ? { preFlight } : {}),
+    ...(pendingSyncProposals.length > 0 ? { pendingSyncProposals } : {}),
   };
 }
 
@@ -764,6 +921,14 @@ export async function applyConfluenceSectionPatch(
   input: Record<string, unknown>,
 ): Promise<DirectEditResultView> {
   return parseDirectEditResult(await invoke("applyConfluenceSectionPatch", input));
+}
+
+export async function dismissImplementationSyncProposal(
+  issueKey: string,
+  proposalId: string,
+): Promise<{ ok: boolean }> {
+  const result: unknown = await invoke("dismissImplementationSyncProposal", { issueKey, proposalId });
+  return { ok: isRecord(result) && result["ok"] === true };
 }
 
 export interface RecoveryStatusView {

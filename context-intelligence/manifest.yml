@@ -378,6 +378,33 @@ modules:
         entityName: handoff
         outputType: OBJECT
         outputDomain: context
+    - key: propose-implementation-sync
+      function: ci-rovo-action
+      name: Propose implementation sync
+      description: Validates changed files against the Graphify code index and prepares a human-approved update proposal for Jira and linked Confluence sections without auto-writing.
+      actionVerb: GET
+      inputs:
+        issueId:
+          title: Issue id
+          description: Jira issue key, for example PROJ-42.
+          type: string
+        changedFiles:
+          title: Changed files
+          description: Comma- or newline-separated repository file paths modified by the implementation.
+          type: string
+        implementationSummary:
+          title: Implementation summary
+          description: Concise summary of the implemented behavior and verification.
+          type: string
+      outputs:
+        proposal:
+          description: Structured Jira and Confluence sync proposal awaiting user approval in the panel.
+          type: string
+          nullable: false
+      outputContext:
+        entityName: proposal
+        outputType: OBJECT
+        outputDomain: context
 
   # L3: the Rovo agent and its MCP server expose the read actions, the write
   # actions and the handoff package.
@@ -404,6 +431,7 @@ modules:
         - sync-issue-acceptance-criteria
         - apply-confluence-section-patch
         - get-agent-handoff-package
+        - propose-implementation-sync
   rovo:mcp:
     - key: ci-mcp-server
       name: Context Intelligence
@@ -418,6 +446,7 @@ modules:
         - sync-issue-acceptance-criteria
         - apply-confluence-section-patch
         - get-agent-handoff-package
+        - propose-implementation-sync
 
 resources:
   - key: main-custom-ui

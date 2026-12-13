@@ -10,6 +10,12 @@
  */
 
 import { assessFrom, evidenceFromRecord, hasUsefulContent } from "./rules";
+import {
+  evaluatePreFlight,
+  type ImplementationSyncProposal,
+  type PreFlightResult,
+} from "./impact";
+import type { NormativeContradiction } from "./contradictions";
 import type { DescriptionState } from "./ingest";
 import type { ContextBrief } from "./relevance";
 import type { HumanProfile, ProfileView } from "./humanContext";
@@ -78,6 +84,12 @@ export interface IssueContextResponse {
   codeMatches?: CodeMatch[];
   linkTelemetry?: LinkLiteralTelemetry[];
   evidenceVerifiedMode?: "asUser";
+  /** P3+: verified normative contradictions among readable sources. */
+  contradictions?: NormativeContradiction[];
+  /** P3+: pre-flight gate before coding (`clear_to_code` vs `hold_*`). */
+  preFlight?: PreFlightResult;
+  /** P3+: pending post-code implementation sync proposals awaiting user approval. */
+  pendingSyncProposals?: ImplementationSyncProposal[];
 }
 
 export interface BuildIssueContextInput {
@@ -105,6 +117,8 @@ export interface BuildIssueContextInput {
   profileView?: ProfileView | null;
   codeMatches?: CodeMatch[];
   linkTelemetry?: LinkLiteralTelemetry[];
+  contradictions?: NormativeContradiction[];
+  pendingSyncProposals?: ImplementationSyncProposal[];
   /** True when this request carried the `ci:needs-spec` label. */
   needsSpec?: boolean;
 }
@@ -120,6 +134,14 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
   };
 
   if (input.issue === null) {
+    const preFlight = evaluatePreFlight({
+      assessment: null,
+      gaps: [],
+      contradictions: [],
+      temporalDriftCount: 0,
+      hiddenGapCount: 0,
+      suppressedEvidenceCount: 0,
+    });
     return {
       ...base,
       issue: null,
@@ -137,6 +159,9 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
       codeMatches: input.codeMatches ?? [],
       linkTelemetry: input.linkTelemetry ?? [],
       evidenceVerifiedMode: "asUser",
+      contradictions: [],
+      preFlight,
+      pendingSyncProposals: [],
       ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
       ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
       ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
@@ -227,16 +252,39 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     input.needsSpec !== true ||
     input.pages.some((page) => hasUsefulContent(page));
 
+  const verifiedContradictions: NormativeContradiction[] = [];
+  for (const c of input.contradictions ?? []) {
+    if (
+      input.verifiedSourceIds.has(c.sourceA.sourceId) &&
+      input.verifiedSourceIds.has(c.sourceB.sourceId)
+    ) {
+      verifiedContradictions.push(c);
+    } else {
+      hidden += 1;
+      suppressedEvidence += 2;
+    }
+  }
+
+  const visibleGaps = input.gaps.filter((gap) => visible.some((item) => item.id === gap.id));
   const assessment = assessFrom({
     workItemId: input.issue.id,
     cloudId: input.cloudId,
-    gaps: input.gaps.filter((gap) => visible.some((item) => item.id === gap.id)),
+    gaps: visibleGaps,
     coverage: input.coverage,
     computedAt: input.checkedAt,
     expectedEvidencePresent,
     hasHiddenGaps: hidden > 0,
     discoveryFailed: input.discoveryFailed === true,
     descriptionUnavailable: input.descriptionUnavailable === true || (input.descriptionState !== undefined && input.descriptionState !== "present"),
+  });
+
+  const preFlight = evaluatePreFlight({
+    assessment,
+    gaps: visibleGaps,
+    contradictions: verifiedContradictions,
+    temporalDriftCount: Array.isArray(input.temporalDrift) ? input.temporalDrift.length : 0,
+    hiddenGapCount: hidden,
+    suppressedEvidenceCount: suppressedEvidence,
   });
 
   return {
@@ -261,6 +309,9 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
     codeMatches: input.codeMatches ?? [],
     linkTelemetry: input.linkTelemetry ?? [],
     evidenceVerifiedMode: "asUser",
+    contradictions: verifiedContradictions,
+    preFlight,
+    pendingSyncProposals: input.pendingSyncProposals ?? [],
     ...(input.errorCode === undefined ? {} : { errorCode: input.errorCode }),
     ...(input.httpStatus === undefined ? {} : { httpStatus: input.httpStatus }),
     ...(input.degradedReason === undefined ? {} : { degradedReason: input.degradedReason }),
@@ -304,6 +355,16 @@ export function degradedResponse(
     identityMode: "asUser",
     checkedAt,
     lastCheckedAt: options.lastCheckedAt ?? null,
+    preFlight: evaluatePreFlight({
+      assessment: null,
+      gaps: [],
+      contradictions: [],
+      temporalDriftCount: 0,
+      hiddenGapCount: 0,
+      suppressedEvidenceCount: 0,
+    }),
+    contradictions: [],
+    pendingSyncProposals: [],
     ...(options.code === undefined ? {} : { errorCode: options.code }),
     ...(options.httpStatus === undefined ? {} : { httpStatus: options.httpStatus }),
     degradedReason: reason,

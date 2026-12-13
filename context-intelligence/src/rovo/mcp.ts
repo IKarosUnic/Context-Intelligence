@@ -20,7 +20,9 @@ import {
 } from "./actions";
 import type { BriefInput, BriefSectionInput } from "../intelligence/adapter";
 import type { Relationship, ContextGap, SourceRecord } from "../core/types";
-import type { SectionChangeRef } from "../core/adfDiff";
+import type { SectionChangeRef, SectionDocument } from "../core/adfDiff";
+import type { CodeIndex } from "../core/codeContext";
+import { buildImplementationSyncProposal } from "../core/impact";
 
 /** Tool names as they appear to Rovo and to an MCP client. */
 export const ROVO_MCP_TOOLS = [
@@ -29,6 +31,7 @@ export const ROVO_MCP_TOOLS = [
   "detect-temporal-drift",
   "explain-section-diff",
   "get-agent-handoff-package",
+  "propose-implementation-sync",
 ] as const;
 export type RovoMcpTool = (typeof ROVO_MCP_TOOLS)[number];
 
@@ -259,6 +262,43 @@ function runTool(tool: RovoMcpTool, payload: unknown): unknown {
         profile: profile ? (() => { const p = profile as unknown as { activeRole?: unknown; familiarity?: unknown }; return { activeRole: typeof p.activeRole === "string" ? p.activeRole : "", familiarity: typeof p.familiarity === "string" ? p.familiarity : "" }; })() : undefined,
       };
     }
+    case "propose-implementation-sync": {
+      if (typeof payload.issueKey !== "string" || typeof payload.implementationSummary !== "string") {
+        throw new Error("issueKey and implementationSummary are required");
+      }
+      const summary = payload.implementationSummary.trim();
+      if (summary.length === 0) {
+        throw new Error("implementationSummary cannot be empty");
+      }
+      const changedFiles = Array.isArray(payload.changedFiles)
+        ? payload.changedFiles.filter((f): f is string => typeof f === "string")
+        : typeof payload.changedFiles === "string"
+          ? payload.changedFiles
+              .split(/[\r\n,]+/)
+              .map((s) => s.trim())
+              .filter((s) => s.length > 0)
+          : [];
+      const linkedDocuments = Array.isArray(payload.linkedDocuments)
+        ? (payload.linkedDocuments as Array<{ sourceId: string; document: SectionDocument }>)
+        : [];
+      const verifiedEvidenceIds = Array.isArray(payload.verifiedEvidenceIds)
+        ? payload.verifiedEvidenceIds.filter((id): id is string => typeof id === "string")
+        : [];
+      const codeIndex = isRecord(payload.codeIndex) ? (payload.codeIndex as unknown as CodeIndex) : null;
+      const createdAt =
+        typeof payload.createdAt === "string" && payload.createdAt.length > 0
+          ? payload.createdAt
+          : "1970-01-01T00:00:00.000Z";
+      return buildImplementationSyncProposal({
+        issueKey: payload.issueKey,
+        changedFiles,
+        implementationSummary: summary,
+        codeIndex,
+        linkedDocuments,
+        verifiedEvidenceIds,
+        createdAt,
+      });
+    }
     default:
       throw new Error(`unknown tool ${tool}`);
   }
@@ -313,6 +353,7 @@ export const ROVO_TOOL_DESCRIPTIONS: Record<RovoMcpTool, string> = {
   "detect-temporal-drift": "Read-only check for work started before a linked page changed.",
   "explain-section-diff": "Read-only structural diff of two versions of one page, by section.",
   "get-agent-handoff-package": "Hydrated issue handoff: summary, requirements, contradictions and code matches for external agents.",
+  "propose-implementation-sync": "Validates changed files against Graphify and prepares human-approved Jira/Confluence sync proposals.",
 };
 
 export { extractRequirementsTool };

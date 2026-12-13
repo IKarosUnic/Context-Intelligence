@@ -34,8 +34,11 @@ import { coalesceGaps } from "../core/relevance";
 import { unknownLinkLiteralTelemetry } from "../core/linkLabels";
 import { normaliseProfile, DEFAULT_PROFILE, type CoordinationSignal, type HumanProfile } from "../core/humanContext";
 import { relatedCodeModules, type CodeMatch } from "../core/codeContext";
+import { contradictionsBetween, type NormativeContradiction } from "../core/contradictions";
 import { buildProfileView, type BriefSectionInput } from "../intelligence/adapter";
 import { loadCodeIndex } from "./codeIndex";
+import { loadImplementationSyncProposals } from "./implementationSync";
+import type { ImplementationSyncProposal } from "../core/impact";
 import { buildIssueContextResponse, degradedResponse, type IssueContextResponse } from "../core/panel";
 import { classifyStatus, denialFor, type ReadOutcome, type ReasonCode } from "../core/authz";
 import { POLICY_V1 } from "../core/policy";
@@ -493,6 +496,25 @@ export async function loadIssueContextDetailed(
     descriptionUnavailable: issueIngest.descriptionState !== "present",
     descriptionState: issueIngest.descriptionState,
     briefs, blastRadius: blast, temporalDrift: driftFacts, profile, profileView, codeMatches, linkTelemetry: unknownLinkLiteralTelemetry(issueIngest.links),
+    contradictions: (() => {
+      const docs: Array<{ sourceId: string; document: SectionDocument }> = [];
+      if (verifiedAll.has(issueIngest.record.id)) {
+        docs.push({ sourceId: issueIngest.record.id, document: issueDocument });
+      }
+      for (const doc of linkedDocuments) {
+        if (verifiedAll.has(doc.sourceId)) {
+          docs.push(doc);
+        }
+      }
+      return contradictionsBetween(docs, { maxResults: 20 });
+    })(),
+    pendingSyncProposals: await (async (): Promise<ImplementationSyncProposal[]> => {
+      try {
+        return await loadImplementationSyncProposals(cloudId, issueKey, store);
+      } catch {
+        return [];
+      }
+    })(),
     needsSpec: issueIngest.labels.includes(POLICY_V1.needsSpecLabel),
     ...(degradedReason === undefined ? {} : { degradedReason }),
     ...(errorCode === undefined ? {} : { errorCode }),

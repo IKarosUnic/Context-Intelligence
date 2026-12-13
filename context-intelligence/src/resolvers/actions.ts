@@ -20,6 +20,7 @@ import {
   type ConfluenceWriterResult,
 } from "../adapters/confluenceWriter";
 import { saveCodeIndex, type SaveCodeIndexResult } from "../adapters/codeIndex";
+import { dismissImplementationSyncProposal } from "../adapters/implementationSync";
 import type { RemediationInput } from "../rovo/remediation";
 import { applyTeamRadar, type TeamRoleView, type TeamRadarSummary, type TeamRadarTask, type TeamGivenContext } from "../core/teamRadar";
 import { createEntityStore } from "../adapters/store";
@@ -101,6 +102,17 @@ export function registerActions(resolver: Resolver): void {
     const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
     const raw = req.payload?.["index"];
     return saveCodeIndex(cloudId, raw, new Date().toISOString());
+  });
+
+  // P3+: dismiss one pending implementation sync proposal from the panel.
+  resolver.define("dismissImplementationSyncProposal", async (req: ActionRequest): Promise<{ ok: boolean }> => {
+    const cloudId = typeof req.context?.cloudId === "string" ? req.context.cloudId : "";
+    const issueKey = sanitizeIssueKey(req.payload?.["issueKey"]);
+    const proposalId = typeof req.payload?.["proposalId"] === "string" ? req.payload["proposalId"] : "";
+    if (issueKey === null || proposalId.trim().length === 0) {
+      return { ok: false };
+    }
+    return dismissImplementationSyncProposal(cloudId, issueKey, proposalId);
   });
 
   resolver.define("previewRemediation", async (req: ActionRequest): Promise<RemediationResult> => {

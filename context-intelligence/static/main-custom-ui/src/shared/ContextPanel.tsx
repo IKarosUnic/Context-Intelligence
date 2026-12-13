@@ -7,17 +7,24 @@ import {
   buildGuidedWorkflowSteps,
 } from "./exportContextDiagram";
 import { generatePrBrief } from "../../../../src/core/prBrief";
+import { evaluatePreFlight } from "../../../../src/core/impact";
 import {
   applyAcceptanceCriteriaSync,
+  applyConfluenceSectionPatch,
+  applyRemediation,
   currentIssueKey,
+  dismissImplementationSyncProposal,
   fetchHumanProfile,
   fetchIssueContext,
   fetchRecoveryStatus,
   previewAcceptanceCriteriaSync,
+  previewConfluenceSectionPatch,
   saveHumanProfile,
   type DirectEditResultView,
   type GapView,
+  type ImplementationSyncProposalView,
   type IssueContextView,
+  type PreFlightStatusView,
   type RecoveryStatusView,
 } from "./context";
 
@@ -31,6 +38,30 @@ const STATE_LABEL: Record<string, string> = {
   ready: "Ready — checked, no gaps found",
   needs_attention: "Needs attention",
   unknown: "Not enough evidence to check",
+};
+
+const PREFLIGHT_STYLE: Record<
+  PreFlightStatusView,
+  { bg: string; border: string; badgeBg: string; badgeFg: string }
+> = {
+  clear_to_code: {
+    bg: "#E3FCEF",
+    border: "#36B37E",
+    badgeBg: "#006644",
+    badgeFg: "#FFFFFF",
+  },
+  hold_conflicts: {
+    bg: "#FFEBE6",
+    border: "#FF5630",
+    badgeBg: "#BF2600",
+    badgeFg: "#FFFFFF",
+  },
+  hold_unreviewed_drift: {
+    bg: "#FFFAE6",
+    border: "#FFAB00",
+    badgeBg: "#974F0C",
+    badgeFg: "#FFFFFF",
+  },
 };
 
 const REASON_LABEL: Record<string, string> = {
@@ -72,6 +103,17 @@ export function ContextPanel() {
   } | null>(null);
   const [acMessage, setAcMessage] = useState<string | null>(null);
   const [acBusy, setAcBusy] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncPatchPending, setSyncPatchPending] = useState<{
+    proposalId: string;
+    pageId: string;
+    operationKey: string;
+    targetBlockHash: string;
+    replacementText: string;
+    evidenceIds: string[];
+    result: DirectEditResultView;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -209,6 +251,12 @@ export function ContextPanel() {
           )
           .filter((s) => s.length > 0)
       : [];
+    const contradictions = (data.contradictions ?? []).map((c) => ({
+      subject: c.subject,
+      sourceA: c.sourceA.blockHash ? `${c.sourceA.sourceId}#${c.sourceA.blockHash}` : c.sourceA.sourceId,
+      sourceB: c.sourceB.blockHash ? `${c.sourceB.sourceId}#${c.sourceB.blockHash}` : c.sourceB.sourceId,
+      reason: c.reason,
+    }));
     const brief = generatePrBrief({
       issueKey: data.issue.key,
       summary: data.issue.summary,
@@ -217,6 +265,7 @@ export function ContextPanel() {
       familiarity: fam,
       requirements,
       temporalDrift: driftIds,
+      contradictions,
       codeMatches: data.codeMatches ?? [],
       suppressedCount: data.suppressedEvidenceCount,
     });
@@ -305,6 +354,166 @@ export function ContextPanel() {
     }
   }, [data, acPending, checkAgain]);
 
+  const preFlight = useMemo(() => {
+    if (!data) return null;
+    if (data.preFlight) return data.preFlight;
+    return evaluatePreFlight({
+      assessment: data.assessment
+        ? {
+            state: data.assessment.state,
+            detection: data.assessment.detection,
+            coverageReasons: data.assessment.coverageReasons,
+          }
+        : null,
+      gaps: data.gaps.map((g) => ({ gapType: g.gapType, ruleId: g.ruleId })),
+      contradictions: (data.contradictions ?? []).map((c) => ({ id: c.id, subject: c.subject })),
+      temporalDriftCount: Array.isArray(data.temporalDrift) ? data.temporalDrift.length : 0,
+      hiddenGapCount: data.hiddenGapCount,
+      suppressedEvidenceCount: data.suppressedEvidenceCount,
+    });
+  }, [data]);
+
+  const handleApplyProposalNote = useCallback(
+    async (proposal: ImplementationSyncProposalView) => {
+      if (!data?.issue) return;
+      setSyncBusy(true);
+      setSyncMessage(null);
+      try {
+        const res = await applyRemediation({
+          kind: "postNote",
+          issueKey: data.issue.key,
+          operationKey: `rm:syncNote:${proposal.proposalId}`,
+          note: proposal.jiraProposal.proposedNote,
+          approved: true,
+        });
+        setSyncMessage(
+          res.ok
+            ? res.idempotent
+              ? "Esta nota de implementación ya estaba publicada en Jira."
+              : "Comentario de sincronización publicado en Jira vía asUser()."
+            : `Error al publicar en Jira: ${res.reason ?? "WRITE_FAILED"}.`,
+        );
+      } catch {
+        setSyncMessage("No se pudo publicar la nota de implementación en Jira.");
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [data],
+  );
+
+  const handlePreviewProposalAc = useCallback(
+    async (proposal: ImplementationSyncProposalView) => {
+      if (!data?.issue) return;
+      const operationKey = `rm:syncAC:${proposal.proposalId}`;
+      setAcBusy(true);
+      setAcMessage(null);
+      try {
+        const result = await previewAcceptanceCriteriaSync({
+          issueKey: data.issue.key,
+          operationKey,
+          criteria: proposal.jiraProposal.proposedCriteria,
+          evidenceIds: proposal.jiraProposal.evidenceIds,
+        });
+        if (!result.ok) {
+          setAcMessage(`Preview rechazado: ${result.reason ?? "READ_FAILED"}.`);
+          return;
+        }
+        setAcPending({
+          criteria: proposal.jiraProposal.proposedCriteria,
+          evidenceIds: proposal.jiraProposal.evidenceIds,
+          operationKey,
+          result,
+        });
+      } catch {
+        setAcMessage("No se pudo previsualizar la actualización de Acceptance Criteria.");
+      } finally {
+        setAcBusy(false);
+      }
+    },
+    [data],
+  );
+
+  const handlePreviewProposalConfluence = useCallback(
+    async (proposal: ImplementationSyncProposalView, patchIdx: number) => {
+      const target = proposal.confluenceProposals[patchIdx];
+      if (!target) return;
+      const operationKey = `rm:syncPage:${proposal.proposalId}:${target.pageId}`;
+      setSyncBusy(true);
+      setSyncMessage(null);
+      try {
+        const result = await previewConfluenceSectionPatch({
+          pageId: target.pageId,
+          operationKey,
+          targetBlockHash: target.targetBlockHash,
+          replacementText: target.proposedReplacementText,
+          evidenceIds: target.evidenceIds,
+        });
+        if (!result.ok) {
+          setSyncMessage(`Preview de Confluence rechazado: ${result.reason ?? "READ_FAILED"}.`);
+          setSyncPatchPending(null);
+          return;
+        }
+        setSyncPatchPending({
+          proposalId: proposal.proposalId,
+          pageId: target.pageId,
+          operationKey,
+          targetBlockHash: target.targetBlockHash,
+          replacementText: target.proposedReplacementText,
+          evidenceIds: target.evidenceIds,
+          result,
+        });
+      } catch {
+        setSyncMessage("No se pudo generar la vista previa de Confluence.");
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [],
+  );
+
+  const handleConfirmProposalConfluence = useCallback(async () => {
+    if (!syncPatchPending) return;
+    setSyncBusy(true);
+    try {
+      const res = await applyConfluenceSectionPatch({
+        pageId: syncPatchPending.pageId,
+        operationKey: syncPatchPending.operationKey,
+        targetBlockHash: syncPatchPending.targetBlockHash,
+        replacementText: syncPatchPending.replacementText,
+        evidenceIds: syncPatchPending.evidenceIds,
+        approved: true,
+      });
+      setSyncMessage(
+        res.ok
+          ? res.idempotent
+            ? "Este parche de Confluence ya estaba aplicado."
+            : `Confluence page:${syncPatchPending.pageId} actualizado a v${res.versionNumber ?? "?"}.`
+          : `Parche rechazado: ${res.reason ?? "WRITE_FAILED"}.`,
+      );
+      setSyncPatchPending(null);
+      if (res.ok) checkAgain();
+    } catch {
+      setSyncMessage("No se pudo actualizar la página en Confluence.");
+    } finally {
+      setSyncBusy(false);
+    }
+  }, [syncPatchPending, checkAgain]);
+
+  const handleDismissProposal = useCallback(
+    async (proposalId: string) => {
+      if (!data?.issue) return;
+      setSyncBusy(true);
+      try {
+        await dismissImplementationSyncProposal(data.issue.key, proposalId);
+        checkAgain();
+      } finally {
+        setSyncBusy(false);
+      }
+    },
+    [data, checkAgain],
+  );
+
   return (
     <main style={styles.page}>
       <h1 style={styles.h1}>Context Intelligence</h1>
@@ -326,6 +535,44 @@ export function ContextPanel() {
 
       {!loading && data && (
         <>
+          {preFlight && (
+            <section
+              aria-label="Pre-Flight Check"
+              style={{
+                border: `1.5px solid ${PREFLIGHT_STYLE[preFlight.status].border}`,
+                background: PREFLIGHT_STYLE[preFlight.status].bg,
+                borderRadius: "8px",
+                padding: "12px 14px",
+                marginBottom: "12px",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    padding: "2px 8px",
+                    borderRadius: 999,
+                    background: PREFLIGHT_STYLE[preFlight.status].badgeBg,
+                    color: PREFLIGHT_STYLE[preFlight.status].badgeFg,
+                    letterSpacing: 0.4,
+                  }}
+                >
+                  {preFlight.label}
+                </span>
+                <strong style={{ fontSize: 13, color: "#172B4D" }}>{preFlight.headline}</strong>
+              </div>
+              {preFlight.reasons.length > 0 && (
+                <ul style={{ margin: "6px 0 0 0", paddingLeft: 18 }}>
+                  {preFlight.reasons.map((r, i) => (
+                    <li key={i} style={{ fontSize: 12, color: "#172B4D", lineHeight: 1.45 }}>
+                      {r}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           <HumanBar
             role={role}
             setRole={(value) => changeProfile({ role: value })}
@@ -483,6 +730,140 @@ export function ContextPanel() {
             {acMessage && <p style={styles.warn}>{acMessage}</p>}
           </section>
 
+          {data.pendingSyncProposals && data.pendingSyncProposals.length > 0 && (
+            <section style={styles.card} aria-label="Pending implementation sync proposals">
+              <strong style={styles.stateLabel}>
+                Propuestas post-código (pendientes de tu aprobación)
+              </strong>
+              <p style={styles.note}>
+                Enviadas por agentes externos vía MCP. Nada se escribe en Jira ni Confluence hasta
+                que lo confirmes.
+              </p>
+              {data.pendingSyncProposals.map((prop) => (
+                <div
+                  key={prop.proposalId}
+                  style={{
+                    marginTop: 10,
+                    padding: 10,
+                    border: "1px solid #B3D4FF",
+                    borderRadius: 6,
+                    background: "#F4F8FF",
+                  }}
+                >
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: "#172B4D" }}>
+                    {prop.implementationSummary}
+                  </div>
+                  <div style={{ fontSize: 11, color: "#42526E", marginTop: 4 }}>
+                    Graphify:{" "}
+                    {prop.fileValidation.verifiedFiles.length > 0
+                      ? prop.fileValidation.verifiedFiles.map((f) => f.path).join(", ")
+                      : prop.fileValidation.indexAvailable
+                        ? "sin coincidencias en el índice"
+                        : "índice no cargado"}
+                    {prop.fileValidation.unindexedFiles.length > 0
+                      ? ` · Sin indexar: ${prop.fileValidation.unindexedFiles.join(", ")}`
+                      : ""}
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+                    <button
+                      type="button"
+                      style={styles.button}
+                      disabled={syncBusy}
+                      onClick={() => void handleApplyProposalNote(prop)}
+                    >
+                      Aprobar y comentar Jira
+                    </button>
+                    <button
+                      type="button"
+                      style={styles.button}
+                      disabled={syncBusy || acBusy}
+                      onClick={() => void handlePreviewProposalAc(prop)}
+                    >
+                      Preview AC en Jira…
+                    </button>
+                    {prop.confluenceProposals.map((cp, idx) => (
+                      <button
+                        key={`${cp.pageId}-${cp.targetBlockHash}`}
+                        type="button"
+                        style={styles.button}
+                        disabled={syncBusy}
+                        onClick={() => void handlePreviewProposalConfluence(prop, idx)}
+                      >
+                        Preview Confluence page:{cp.pageId}…
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      style={styles.button}
+                      disabled={syncBusy}
+                      onClick={() => void handleDismissProposal(prop.proposalId)}
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {syncPatchPending && (
+                <div
+                  aria-label="Confluence implementation patch preview"
+                  style={{
+                    marginTop: 10,
+                    padding: 10,
+                    border: "1px solid #FFAB00",
+                    borderRadius: 6,
+                    background: "#FFFAE6",
+                  }}
+                >
+                  <strong style={{ fontSize: 12, color: "#172B4D" }}>
+                    Vista previa Confluence page:{syncPatchPending.pageId} (v
+                    {syncPatchPending.result.versionNumber ?? "?"})
+                  </strong>
+                  {syncPatchPending.result.diffSegments && (
+                    <div style={{ fontSize: 11, lineHeight: 1.5, marginTop: 6, whiteSpace: "pre-wrap" }}>
+                      {syncPatchPending.result.diffSegments.map((seg, i) => (
+                        <span
+                          key={i}
+                          style={
+                            seg.status === "added"
+                              ? { background: "#E3FCEF", color: "#006644" }
+                              : seg.status === "removed"
+                                ? { background: "#FFEBE6", color: "#BF2600", textDecoration: "line-through" }
+                                : undefined
+                          }
+                        >
+                          {seg.value}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => void handleConfirmProposalConfluence()}
+                      style={{
+                        ...styles.button,
+                        background: "#0052CC",
+                        color: "#FFFFFF",
+                        borderColor: "#0052CC",
+                      }}
+                    >
+                      Confirmar y parchear Confluence
+                    </button>
+                    <button
+                      type="button"
+                      style={styles.button}
+                      disabled={syncBusy}
+                      onClick={() => setSyncPatchPending(null)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+              {syncMessage && <p style={styles.warn}>{syncMessage}</p>}
+            </section>
+          )}
           <CausalTracer
             nodes={diagram.nodes}
             edges={diagram.edges}

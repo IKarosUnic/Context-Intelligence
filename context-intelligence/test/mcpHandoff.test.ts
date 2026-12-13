@@ -42,6 +42,24 @@ describe("MCP handoff package", () => {
     expectContradiction(await handleRovoAction({ context: { moduleKey: "get-agent-handoff-package", cloudId: CLOUD }, issueId: "CI-1" }, undefined, deps));
   });
 
+  it("finds contradictions in linked documents that did not change in this read (live CI-4)", async () => {
+    // Live: page B linked but unchanged, so sectionTrees is empty. The
+    // handoff must still compare the linked documents.
+    const hydrated: HydratedIssueContext = {
+      response,
+      gaps: [],
+      verifiedSourceIds: new Set([ISSUE.id, pageRecord.id]),
+      edges: [],
+      issue: ISSUE,
+      pages: [pageRecord],
+      sectionTrees: [],
+      linkedDocuments: [{ sourceId: pageRecord.id, document: pageDoc }],
+      issueDocument: issueDoc,
+    };
+    const deps = { hydrate: async () => hydrated, asUserCheck: async () => true };
+    expectContradiction(await handleRovoAction({ context: { moduleKey: "get-agent-handoff-package", cloudId: CLOUD }, issueId: "CI-1" }, undefined, deps));
+  });
+
   it("filters contradictions to only asUser-verified pages", async () => {
     const otherPage: SourceRecord = { id: "page:901", cloudId: CLOUD, kind: "confluencePage", sourceId: "901", url: "https://other", title: "Other doc", excerpt: null, contentHash: "c".repeat(64), snapshotVersion: "1", sourceUpdatedAt: NOW, ingestedAt: NOW, lastSeenAt: NOW, bodyState: "present", textOwnerAccountId: "acc2", statusCategory: null, assigneeAccountId: null, deleted: false, truncated: false, hasContent: true };
     const hydrated: HydratedIssueContext = {

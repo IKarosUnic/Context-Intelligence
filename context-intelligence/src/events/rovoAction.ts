@@ -256,6 +256,16 @@ export async function handleRovoAction(
       accountId: accountId ?? null,
       nowIso,
     });
+    // Coded outcome only: no URL, title or payload text leaves the function.
+    console.info(JSON.stringify({
+      ci: "rovo.write.outcome",
+      tool,
+      ok: outcome.ok,
+      reason: outcome.reason ?? null,
+      idempotent: outcome.idempotent === true,
+      httpStatus: typeof outcome.httpStatus === "number" ? outcome.httpStatus : null,
+      errorName: typeof outcome.errorName === "string" && outcome.errorName.length > 0 ? outcome.errorName : null,
+    }));
     if (!outcome.ok) {
       return { ok: false, tool, reason: outcome.reason ?? "TOOL_FAILED" };
     }
@@ -294,14 +304,27 @@ export async function handleRovoAction(
         reason: hydrated.response.errorCode === "FORBIDDEN" ? "AS_USER_REQUIRED" : "INVALID_INPUT",
       };
     }
-    if (tool === "get-agent-handoff-package") {
+    if (tool === "get-agent-handoff-package" || tool === "get-issue-context-brief") {
       const verifiedDocs: { sourceId: string; document: import("../core/adfDiff").SectionDocument }[] = [];
       if (hydrated.issue !== null && hydrated.verifiedSourceIds.has(hydrated.issue.id)) {
         verifiedDocs.push({ sourceId: hydrated.issue.id, document: hydrated.issueDocument ?? { sections: [], truncated: false } });
       }
-      for (const tree of hydrated.sectionTrees) {
-        if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
-          verifiedDocs.push({ sourceId: tree.sourceId, document: tree.after ?? { sections: [], truncated: false } });
+      // Linked documents are present even when a page did not change in this
+      // read (live CI-4: page B linked but unchanged, so sectionTrees missed
+      // it and the handoff reported no contradiction). Use them, falling
+      // back to changed trees, still only for verified source ids.
+      const linked = hydrated.linkedDocuments ?? [];
+      if (linked.length > 0) {
+        for (const doc of linked) {
+          if (hydrated.verifiedSourceIds.has(doc.sourceId)) {
+            verifiedDocs.push({ sourceId: doc.sourceId, document: doc.document });
+          }
+        }
+      } else {
+        for (const tree of hydrated.sectionTrees) {
+          if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
+            verifiedDocs.push({ sourceId: tree.sourceId, document: tree.after ?? { sections: [], truncated: false } });
+          }
         }
       }
       const contradictions = contradictionsBetween(verifiedDocs, { maxResults: 20 }).map((c) => ({
@@ -310,46 +333,33 @@ export async function handleRovoAction(
         sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
         sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
       }));
-      let codeMatches: ReturnType<typeof relatedCodeModules> | undefined;
-      try {
-        const stored = await loadCodeIndex(cloudId);
-        if (stored !== null) {
-          const texts = [
-            hydrated.response.issue?.summary ?? "",
-            ...(hydrated.issue?.title ? [hydrated.issue.title] : []),
-            ...hydrated.gaps.map((gap) => gap.explanation),
-          ];
-          codeMatches = relatedCodeModules(stored.index, texts);
-        }
-      } catch { codeMatches = undefined; }
-      if (codeMatches === undefined) codeMatches = hydrated.codeMatches ?? [];
       const briefPayload = hydratedPayload("get-issue-context-brief", hydrated, args) ?? {};
-      toolArgs = {
-        issueKey: hydrated.response.issue.key,
-        summary: hydrated.response.issue.summary ?? hydrated.issue?.title ?? "",
-        requirements: briefPayload.sections ?? [],
-        contradictions,
-        codeMatches,
-        profile: hydrated.profile ?? null,
-      };
-    } else if (tool === "get-issue-context-brief") {
-      const verifiedDocs: { sourceId: string; document: import("../core/adfDiff").SectionDocument }[] = [];
-      if (hydrated.issue !== null && hydrated.verifiedSourceIds.has(hydrated.issue.id)) {
-        verifiedDocs.push({ sourceId: hydrated.issue.id, document: hydrated.issueDocument ?? { sections: [], truncated: false } });
+      if (tool === "get-agent-handoff-package") {
+        let codeMatches: ReturnType<typeof relatedCodeModules> | undefined;
+        try {
+          const stored = await loadCodeIndex(cloudId);
+          if (stored !== null) {
+            const texts = [
+              hydrated.response.issue?.summary ?? "",
+              ...(hydrated.issue?.title ? [hydrated.issue.title] : []),
+              ...hydrated.gaps.map((gap) => gap.explanation),
+            ];
+            codeMatches = relatedCodeModules(stored.index, texts);
+          }
+        } catch { codeMatches = undefined; }
+        if (codeMatches === undefined) codeMatches = hydrated.codeMatches ?? [];
+        toolArgs = {
+          issueKey: hydrated.response.issue.key,
+          summary: hydrated.response.issue.summary ?? hydrated.issue?.title ?? "",
+          requirements: briefPayload.sections ?? [],
+          contradictions,
+          codeMatches,
+          profile: hydrated.profile ?? null,
+        };
+      } else {
+        const base = hydratedPayload(tool, hydrated, args) ?? args;
+        toolArgs = { ...base, contradictions };
       }
-      for (const tree of hydrated.sectionTrees) {
-        if (hydrated.verifiedSourceIds.has(tree.sourceId)) {
-          verifiedDocs.push({ sourceId: tree.sourceId, document: tree.after ?? { sections: [], truncated: false } });
-        }
-      }
-      const contradictions = contradictionsBetween(verifiedDocs, { maxResults: 20 }).map((c) => ({
-        id: c.id,
-        subject: c.subject,
-        sourceA: { sourceId: c.sourceA.sourceId, blockHash: c.sourceA.blockHash },
-        sourceB: { sourceId: c.sourceB.sourceId, blockHash: c.sourceB.blockHash },
-      }));
-      const base = hydratedPayload(tool, hydrated, args) ?? args;
-      toolArgs = { ...base, contradictions };
     } else {
       toolArgs = hydratedPayload(tool, hydrated, args) ?? args;
     }

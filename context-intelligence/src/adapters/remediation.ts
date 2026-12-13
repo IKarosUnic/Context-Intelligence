@@ -11,7 +11,7 @@
  * Nothing here is imported by a trigger or the scheduled sweep.
  */
 
-import api, { route } from "@forge/api";
+import api, { assumeTrustedRoute, route } from "@forge/api";
 import kvs, { WhereConditions } from "@forge/kvs";
 import { createEntityStore, type EntityStore } from "./store";
 import { createKvsBackend } from "./kvsBackend";
@@ -35,6 +35,10 @@ export interface RemediationResult {
   idempotent?: boolean;
   preview?: string;
   result?: unknown;
+  /** HTTP status of a failed Jira write (never the body). */
+  httpStatus?: number;
+  /** Error name of a failed Jira write when no response arrived. */
+  errorName?: string;
 }
 
 interface HttpResult {
@@ -84,19 +88,25 @@ async function send(
   method: "POST",
   path: string,
   body: Record<string, unknown>,
-): Promise<{ ok: true; body: unknown } | { ok: false; status: number }> {
+): Promise<{ ok: true; body: unknown } | { ok: false; status: number; errorName: string }> {
   try {
-    const response: HttpResult = await user.requestJira(route`${path}`, {
+    // The plan path is built by this app from a validated issue key, never
+    // from caller text. `route` encodeURIComponent's each interpolation, so
+    // `route`${path}` encoded every slash and Jira returned nothing (live
+    // 2026-12-13, status 0). assumeTrustedRoute keeps the path as a path.
+    const response = (await user.requestJira(assumeTrustedRoute(path), {
       method,
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body),
-    });
+    })) as unknown as HttpResult;
     if (!response.ok) {
-      return { ok: false, status: response.status };
+      return { ok: false, status: response.status, errorName: "" };
     }
     return { ok: true, body: await response.json().catch(() => ({})) };
-  } catch {
-    return { ok: false, status: 0 };
+  } catch (error) {
+    const errorName =
+      error instanceof Error && error.name.length > 0 ? error.name : "UnknownError";
+    return { ok: false, status: 0, errorName };
   }
 }
 
@@ -145,9 +155,9 @@ export async function applyRemediation(input: ApplyRemediationInput): Promise<Re
       return { ok: false, reason: "AS_USER_REQUIRED" };
     }
     if (sent.status === 404) {
-      return { ok: false, reason: "TARGET_NOT_FOUND" };
+      return { ok: false, reason: "TARGET_NOT_FOUND", httpStatus: sent.status, errorName: sent.errorName };
     }
-    return { ok: false, reason: "WRITE_FAILED" };
+    return { ok: false, reason: "WRITE_FAILED", httpStatus: sent.status, errorName: sent.errorName };
   }
 
   try {

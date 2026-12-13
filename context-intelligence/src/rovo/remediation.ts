@@ -65,6 +65,17 @@ function text(value: unknown, max: number): string | null {
   return trimmed;
 }
 
+/**
+ * Rovo/MCP models wrap URLs in markdown code fences (`` `url` `` / ```url```)
+ * when filling action inputs. Strip those markers and surrounding quotes so
+ * the validated URL is the real one; any other junk still fails URL parsing.
+ */
+function cleanSourceUrl(raw: string): string {
+  let cleaned = raw.trim();
+  cleaned = cleaned.replace(/^[`"']+/, "").replace(/[`"',\s]+$/, "");
+  return cleaned.trim();
+}
+
 /** ADF paragraph document from plain text lines. Never HTML. */
 export function adfDocument(textValue: string): Record<string, unknown> {
   const paragraphs = textValue
@@ -135,7 +146,7 @@ export function planRemediation(input: RemediationInput): PlanResult {
 
   if (input.kind === "linkSource") {
     const sourceId = typeof input.sourceId === "string" ? input.sourceId.trim() : "";
-    const sourceUrl = typeof input.sourceUrl === "string" ? input.sourceUrl.trim() : "";
+    const sourceUrl = typeof input.sourceUrl === "string" ? cleanSourceUrl(input.sourceUrl) : "";
     const sourceTitle = text(input.sourceTitle, MAX_SUMMARY);
     const isPage = /^page:\d+$/.test(sourceId);
     const isIssue = /^jira:[A-Z][A-Z0-9_]+-\d+$/.test(sourceId);

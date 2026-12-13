@@ -266,6 +266,25 @@ describe("approved remediation plans", () => {
     assert.ok(result.plan.preview.includes("Clarify token TTL"));
   });
 
+  it("cleans markdown code-fence markers around a link URL (live Rovo model)", () => {
+    // Live CI-4: the Rovo model filled sourceUrl as `` `https://...ADR` ``
+    // (backticks). The clean https URL must be what gets validated and sent.
+    const clean =
+      "https://one-atlas-xdza.atlassian.net/wiki/spaces/C/pages/4653057/CI+Demo+-+OAuth+Session+Standard+ADR";
+    const result = planRemediation({
+      ...base,
+      kind: "linkSource",
+      sourceId: "page:4653057",
+      sourceUrl: "```" + clean + "`",
+      sourceTitle: "CI Demo - OAuth Session Standard (ADR)",
+    });
+    if (!result.ok) {
+      assert.fail(result.reason);
+    }
+    const object = result.plan.payload.body["object"] as Record<string, unknown>;
+    assert.equal(object["url"], clean);
+  });
+
   it("derives a stable idempotency key per operation", () => {
     const first = operationKeyFor("linkSource", "CI-1", ["page:900"]);
     const again = operationKeyFor("linkSource", "CI-1", ["page:900"]);

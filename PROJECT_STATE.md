@@ -129,6 +129,24 @@ Not verified — this terminal has no Forge login; owner capture pending
 - `forge deploy`: v5.0.0 in `development`; Jira and Confluence installs
   upgraded on `one-atlas-xdza.atlassian.net`.
 
+## Implemented + Tested (Editorial Causal Graph + Workflow + Export, 12 Dec 2026)
+
+- Added `context-intelligence/static/main-custom-ui/src/shared/exportContextDiagram.ts`
+  (pure TS, zero React/`@forge/bridge` imports): node/edge classifier respecting
+  `asUser()` suppression (`Restricted source` neutral node with no title/ID/hash/URL),
+  role-adapted guided workflow step builder (Junior/Onboarding, Senior, Tech Lead,
+  QA, PM), deterministic non-overlapping layered DAG layout, editorial SVG renderer,
+  and strictly Forge-CSP-safe self-contained `.html` exporter (inline SVG, legend,
+  `lastCheckedAt`, authorized evidence table, zero external scripts/fonts).
+- Upgraded `CausalPanel.tsx` (`CausalTracer` + `SandboxPanel`) with editorial SVG
+  styling (ADS-aligned palette, crisp strokes, no drop-shadows), node/edge selection
+  side panel, Context Graph vs. Guided Workflow segmented toggle, and Export visual
+  map button. Wired into `ContextPanel.tsx`.
+- Added `context-intelligence/test/diagramExport.test.ts` (5 tests covering node
+  classification, restricted boundary, non-overlapping layout, 5-role workflow steps,
+  and CSP/XSS-safe HTML export).
+- Live Atlassian browser verification of the updated UI: NOT VERIFIED.
+
 ## Not verified (real Atlassian)
 
 - Live deploy/install state (owner reports Forge app v3 deployed in

@@ -3,6 +3,10 @@ import { HumanBar, CausalTracer, BriefGroups } from "./CausalPanel";
 import { DiscoveryPanel } from "./DiscoveryPanel";
 import { ProfileGuide } from "./ProfileGuide";
 import {
+  buildContextDiagramFromIssue,
+  buildGuidedWorkflowSteps,
+} from "./exportContextDiagram";
+import {
   currentIssueKey,
   fetchHumanProfile,
   fetchIssueContext,
@@ -109,6 +113,29 @@ export function ContextPanel() {
   }, [reloadKey]);
 
   const checkAgain = useCallback(() => setReloadKey((value) => value + 1), []);
+
+  const diagram = useMemo(
+    () => (data ? buildContextDiagramFromIssue(data) : { nodes: [], edges: [] }),
+    [data],
+  );
+
+  const workflowSteps = useMemo(
+    () =>
+      data
+        ? buildGuidedWorkflowSteps({
+            issueKey: data.issue?.key ?? "",
+            role,
+            familiarity: fam,
+            gaps: data.gaps,
+            profileView: data.profileView,
+            codeMatches: data.codeMatches,
+            blastRadius: data.blastRadius,
+            temporalDrift: data.temporalDrift,
+            suppressedCount: data.suppressedEvidenceCount,
+          })
+        : [],
+    [data, role, fam],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -238,15 +265,14 @@ export function ContextPanel() {
           </section>
 
           <CausalTracer
-            nodes={[
-              { id: data.issue?.key ?? "issue", label: data.issue?.key ?? "Issue", hash: data.checkedAt, updatedAt: data.checkedAt },
-              ...data.gaps.flatMap((g) => g.evidence.map((e) => ({ id: e.sourceId, label: e.title ?? e.sourceId, hash: ((e as unknown as { contentHash?: string }).contentHash ?? e.sourceId), updatedAt: e.sourceUpdatedAt }))),
-              ...data.gaps.flatMap((g) => (g.blockEvidenceIds ?? []).map((id) => ({ id, label: g.section?.headingPath.join(" / ") || id, hash: id.split("#")[1] ?? id, updatedAt: g.detectedAt }))),
-            ].filter((v, i, a) => a.findIndex((x) => x.id === v.id) === i)}
-            edges={data.gaps.flatMap((g) => [
-              ...g.evidence.map((e) => ({ from: e.sourceId, to: data.issue?.key ?? "issue", type: g.gapType })),
-              ...(g.blockEvidenceIds ?? []).map((id) => ({ from: id, to: data.issue?.key ?? "issue", type: g.section?.changeKind ?? g.gapType })),
-            ])}
+            nodes={diagram.nodes}
+            edges={diagram.edges}
+            workflowSteps={workflowSteps}
+            role={role}
+            familiarity={fam}
+            issueKey={data.issue?.key ?? ""}
+            checkedAt={data.checkedAt}
+            lastCheckedAt={data.lastCheckedAt}
             blast={data.blastRadius}
             suppressed={data.suppressedEvidenceCount}
           />

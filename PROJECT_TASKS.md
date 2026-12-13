@@ -70,6 +70,17 @@ States: OPEN / IN PROGRESS / DELIVERED / INTEGRATED / BLOCKED.
   real writes NOT verified in a browser.
 - Next: `PROJECT_NEXT_ACTION.md` step 1, owner session.
 
+## T-UI-DIAGRAM-001 — Editorial causal graph, role workflow & self-contained HTML export
+
+- Owner: Antigravity. Status: DELIVERED + INTEGRATED 12 Dec 2026 (live browser acceptance pending owner).
+- Goal: Apply `diagram-design` editorial SVG standards to `CausalPanel.tsx`, add
+  Context Graph / Guided Workflow toggle (5 profiles), enforce `asUser()` neutral
+  `Restricted source` node, and add pure CSP-safe `.html` export.
+- Allowed files: `context-intelligence/static/main-custom-ui/src/shared/{exportContextDiagram.ts,CausalPanel.tsx,ContextPanel.tsx}`,
+  `context-intelligence/test/diagramExport.test.ts`, `PROJECT_*` docs.
+- Result: 315/315 tests, typecheck, backend build, and UI build all exit 0.
+  `manifest.yml`, scopes, and deploy state untouched. Live browser: Not verified.
+
 ## T-PHASEB-001 — Phase B quality & sufficiency (NOT AUTHORISED)
 
 - Owner: TBD by Antigravity/owner. Status: BLOCKED (no authorisation).

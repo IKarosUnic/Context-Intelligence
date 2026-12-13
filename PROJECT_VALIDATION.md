@@ -2,6 +2,15 @@
 
 Run from `context-intelligence/`. Labels: Tested / Not verified.
 
+## Editorial Causal Graph + Workflow + Export (12 Dec 2026, Antigravity)
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 315 tests, 315 pass, 0 fail |
+| `npm run typecheck` | exit 0 |
+| `npm run build:backend` | exit 0 |
+| `npm --prefix static/main-custom-ui run build` | exit 0 (built in 988ms) |
+
 ## P1 block (12 Dec 2026, Freebuff/Buffy)
 
 | Command | Result |

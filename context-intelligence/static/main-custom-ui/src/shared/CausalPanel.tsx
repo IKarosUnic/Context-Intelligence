@@ -1,109 +1,827 @@
 import { useMemo, useState } from "react";
 import type { BlastView, BriefView } from "./context";
+import {
+  NODE_KIND_META,
+  NODE_STATUS_META,
+  buildGuidedWorkflowSteps,
+  downloadContextDiagramHtml,
+  layoutContextGraph,
+  resolveProfileLabel,
+  safeHttpsUrl,
+  truncateText,
+  type DiagramEdge,
+  type DiagramNode,
+  type DiagramNodeStatus,
+  type WorkflowStep,
+} from "./exportContextDiagram";
 import { SANDBOX_NODES, SANDBOX_EDGES, runSandboxSimulation } from "./sandbox";
 
-const ROLE_LABEL: Record<string, string> = { developer: "Dev", "tech-lead": "Tech Lead", qa: "QA", pm: "PM" };
+const ROLE_LABEL: Record<string, string> = {
+  developer: "Dev",
+  "tech-lead": "Tech Lead",
+  qa: "QA",
+  pm: "PM",
+};
 const LEVELS = ["CRITICAL", "IMPORTANT", "INFORMATIVE", "ARCHIVED"] as const;
 
 export function HumanBar(props: {
-  role: string; setRole: (v: string) => void; fam: string; setFam: (v: string) => void;
-  density: string; setDensity: (v: string) => void; enabled: boolean; setEnabled: (v: boolean) => void;
+  role: string;
+  setRole: (v: string) => void;
+  fam: string;
+  setFam: (v: string) => void;
+  density: string;
+  setDensity: (v: string) => void;
+  enabled: boolean;
+  setEnabled: (v: boolean) => void;
 }) {
-  const sel = { fontSize: 13, padding: "6px 8px", borderRadius: 6, border: "1px solid #DFE1E6" } as React.CSSProperties;
+  const sel = {
+    fontSize: 13,
+    padding: "6px 8px",
+    borderRadius: 6,
+    border: "1px solid #DFE1E6",
+    background: "#FFFFFF",
+    color: "#172B4D",
+  } as React.CSSProperties;
   return (
-    <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }} aria-label="Human context">
-      <label style={{ fontSize: 12 }}>Perspective
+    <div
+      style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }}
+      aria-label="Human context"
+    >
+      <label style={{ fontSize: 12, color: "#42526E" }}>
+        Perspective{" "}
         <select style={sel} value={props.role} onChange={(e) => props.setRole(e.target.value)}>
-          {Object.entries(ROLE_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-        </select></label>
-      <label style={{ fontSize: 12 }}>Familiarity
+          {Object.entries(ROLE_LABEL).map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label style={{ fontSize: 12, color: "#42526E" }}>
+        Familiarity{" "}
         <select style={sel} value={props.fam} onChange={(e) => props.setFam(e.target.value)}>
-          <option value="onboarding">Onboarding</option><option value="working">Working</option><option value="deep-specialist">Specialist</option>
-        </select></label>
-      <label style={{ fontSize: 12 }}>Density
+          <option value="onboarding">Onboarding</option>
+          <option value="working">Working</option>
+          <option value="deep-specialist">Specialist</option>
+        </select>
+      </label>
+      <label style={{ fontSize: 12, color: "#42526E" }}>
+        Density{" "}
         <select style={sel} value={props.density} onChange={(e) => props.setDensity(e.target.value)}>
-          <option value="brief-first">Resumen</option><option value="technical-full">Técnico</option>
-        </select></label>
-      <label style={{ fontSize: 12 }}><input type="checkbox" checked={props.enabled} onChange={(e) => props.setEnabled(e.target.checked)} /> Profile on</label>
+          <option value="brief-first">Resumen</option>
+          <option value="technical-full">Técnico</option>
+        </select>
+      </label>
+      <label style={{ fontSize: 12, color: "#42526E" }}>
+        <input
+          type="checkbox"
+          checked={props.enabled}
+          onChange={(e) => props.setEnabled(e.target.checked)}
+        />{" "}
+        Profile on
+      </label>
     </div>
   );
 }
 
-export function CausalTracer(props: { nodes: Array<{ id: string; label: string; hash: string; updatedAt?: string }>; edges: Array<{ from: string; to: string; type: string }>; blast?: BlastView | null; suppressed: number }) {
-  const [selected, setSelected] = useState<string | null>(null);
-  const node = props.nodes.find((n) => n.id === selected) ?? props.nodes[0] ?? null;
-  const W = 640, H = 150;
+type SelectionState = { kind: "node"; id: string } | { kind: "edge"; id: string } | null;
+
+export interface CausalTracerProps {
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  workflowSteps?: WorkflowStep[];
+  role?: string;
+  familiarity?: string;
+  issueKey?: string;
+  checkedAt?: string;
+  lastCheckedAt?: string | null;
+  isSandbox?: boolean;
+  blast?: BlastView | null;
+  suppressed: number;
+}
+
+const FONT_SANS =
+  "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const FONT_MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+function StatusBadge({ status }: { status: DiagramNodeStatus }) {
+  const m = NODE_STATUS_META[status];
   return (
-    <section aria-label="Causal path" style={{ border: "1px solid #DFE1E6", borderRadius: 8, padding: 12, marginBottom: 12, background: "#fff" }}>
-      <strong style={{ fontSize: 14 }}>Causal path (asUser verified)</strong>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} role="img" aria-label="Causal path diagram">
-        {props.edges.map((e, i) => {
-          const a = props.nodes.findIndex((n) => n.id === e.from); const b = props.nodes.findIndex((n) => n.id === e.to);
-          if (a < 0 || b < 0) return null;
-          const x1 = 70 + a * ((W - 140) / Math.max(1, props.nodes.length - 1)); const x2 = 70 + b * ((W - 140) / Math.max(1, props.nodes.length - 1));
-          return <line key={i} x1={x1} y1={60} x2={x2} y2={60} stroke="#0052CC" strokeWidth={2} markerEnd="url(#arr)" />;
-        })}
-        <defs><marker id="arr" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#0052CC" /></marker></defs>
-        {props.nodes.map((n, i) => {
-          const x = 70 + i * ((W - 140) / Math.max(1, props.nodes.length - 1));
-          const active = selected === n.id;
-          return (
-            <g key={n.id} onClick={() => setSelected(n.id)} style={{ cursor: "pointer" }}>
-              <rect x={x - 52} y={32} width={104} height={56} rx={8} fill={active ? "#DEEBFF" : "#F4F5F7"} stroke={active ? "#0052CC" : "#DFE1E6"} />
-              <text x={x} y={56} textAnchor="middle" fontSize={11} fill="#172B4D">{n.label}</text>
-              <text x={x} y={72} textAnchor="middle" fontSize={9} fill="#5E6C84">{n.hash.slice(0, 10)}</text>
-            </g>
-          );
-        })}
-      </svg>
-      {node && <p style={{ fontSize: 12, margin: "4px 0" }}>Selected: <strong>{node.label}</strong> · hash {node.hash} {node.updatedAt ? `· updated ${node.updatedAt}` : ""} · evidence verified asUser</p>}
-      <p style={{ fontSize: 12, color: "#5E6C84" }}>Suppressed evidence (not readable by you): {props.suppressed}{props.blast ? ` · Blast: ${props.blast.activeCount} active, score ${props.blast.totalScore}` : ""}</p>
+    <span
+      style={{
+        display: "inline-block",
+        fontSize: 10,
+        fontWeight: 600,
+        padding: "2px 8px",
+        borderRadius: 999,
+        background: m.bg,
+        color: m.fg,
+        border: `1px solid ${m.border}`,
+        lineHeight: 1.3,
+      }}
+    >
+      {m.label}
+    </span>
+  );
+}
+
+export function CausalTracer(props: CausalTracerProps) {
+  const [viewMode, setViewMode] = useState<"graph" | "workflow">("graph");
+  const [selection, setSelection] = useState<SelectionState>(null);
+
+  const profileLabel = resolveProfileLabel(props.role ?? "developer", props.familiarity);
+  const layout = useMemo(() => layoutContextGraph(props.nodes, props.edges), [props.nodes, props.edges]);
+  const nodeById = useMemo(() => new Map(props.nodes.map((n) => [n.id, n])), [props.nodes]);
+
+  const effectiveSelection: SelectionState = useMemo(() => {
+    if (selection?.kind === "node" && nodeById.has(selection.id)) {
+      return selection;
+    }
+    if (selection?.kind === "edge" && props.edges.some((e) => e.id === selection.id)) {
+      return selection;
+    }
+    const defaultNode = props.nodes.find((n) => n.kind === "current") ?? props.nodes[0];
+    return defaultNode ? { kind: "node", id: defaultNode.id } : null;
+  }, [selection, nodeById, props.edges, props.nodes]);
+
+  const selectedNode =
+    effectiveSelection?.kind === "node" ? (nodeById.get(effectiveSelection.id) ?? null) : null;
+  const selectedEdge =
+    effectiveSelection?.kind === "edge"
+      ? (props.edges.find((e) => e.id === effectiveSelection.id) ?? null)
+      : null;
+
+  const connectedNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!effectiveSelection) {
+      return ids;
+    }
+    if (effectiveSelection.kind === "node") {
+      ids.add(effectiveSelection.id);
+      for (const e of props.edges) {
+        if (e.from === effectiveSelection.id || e.to === effectiveSelection.id) {
+          ids.add(e.from);
+          ids.add(e.to);
+        }
+      }
+    } else {
+      const edge = props.edges.find((e) => e.id === effectiveSelection.id);
+      if (edge) {
+        ids.add(edge.from);
+        ids.add(edge.to);
+      }
+    }
+    return ids;
+  }, [effectiveSelection, props.edges]);
+
+  const steps = useMemo(() => props.workflowSteps ?? [], [props.workflowSteps]);
+
+  const handleExport = () => {
+    downloadContextDiagramHtml({
+      title: props.isSandbox
+        ? "Context Intelligence — Sandbox Visual Map"
+        : `Context Intelligence — ${props.issueKey || "Context Map"}`,
+      issueKey: props.issueKey ?? "context",
+      checkedAt: props.checkedAt ?? "",
+      lastCheckedAt: props.lastCheckedAt ?? props.checkedAt ?? null,
+      profileLabel,
+      viewMode,
+      nodes: props.nodes,
+      edges: props.edges,
+      steps,
+      suppressedCount: props.suppressed,
+      isSandbox: props.isSandbox,
+    });
+  };
+
+  return (
+    <section aria-label="Causal path" style={styles.container}>
+      <div style={styles.header}>
+        <div>
+          <strong style={styles.title}>
+            {props.isSandbox
+              ? "Context Graph (demo data)"
+              : "Context Graph (asUser verified)"}
+          </strong>
+          <div style={styles.subtitle}>
+            Profile: {profileLabel}
+            {props.suppressed > 0 ? ` · ${props.suppressed} restricted` : ""}
+            {props.blast ? ` · Blast: ${props.blast.activeCount} active, score ${props.blast.totalScore}` : ""}
+          </div>
+        </div>
+        <div style={styles.controls}>
+          <div role="tablist" aria-label="Diagram view mode" style={styles.segmented}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "graph"}
+              onClick={() => setViewMode("graph")}
+              style={viewMode === "graph" ? styles.segActive : styles.segIdle}
+            >
+              Context Graph
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={viewMode === "workflow"}
+              onClick={() => setViewMode("workflow")}
+              style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
+            >
+              Guided Workflow
+            </button>
+          </div>
+          <button type="button" onClick={handleExport} style={styles.exportBtn}>
+            Export visual map
+          </button>
+        </div>
+      </div>
+
+      {viewMode === "graph" ? (
+        <div style={styles.split}>
+          <div style={styles.canvasWrap}>
+            <svg
+              viewBox={`0 0 ${layout.width} ${layout.height}`}
+              width="100%"
+              style={{ display: "block", maxHeight: 340 }}
+              role="img"
+              aria-label="Causal path diagram"
+            >
+              <defs>
+                <marker id="ci-arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M0,1 L7,4 L0,7 Z" fill="#5E6C84" />
+                </marker>
+                <marker id="ci-arr-active" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M0,1 L7,4 L0,7 Z" fill="#0052CC" />
+                </marker>
+                <marker id="ci-arr-restricted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M0,1 L7,4 L0,7 Z" fill="#8993A4" />
+                </marker>
+              </defs>
+              <rect
+                x={0}
+                y={0}
+                width={layout.width}
+                height={layout.height}
+                rx={8}
+                fill="#FAFBFC"
+                stroke="#DFE1E6"
+                strokeWidth={1}
+              />
+
+              {layout.edges.map((edge) => {
+                const isSelected =
+                  effectiveSelection?.kind === "edge" && effectiveSelection.id === edge.id;
+                const isConnected =
+                  effectiveSelection?.kind === "node" &&
+                  (edge.from === effectiveSelection.id || edge.to === effectiveSelection.id);
+                const isRestricted = edge.linkLabel === "restricted";
+                const stroke = isSelected || isConnected ? "#0052CC" : isRestricted ? "#8993A4" : "#5E6C84";
+                const opacity = effectiveSelection && !isSelected && !isConnected ? 0.4 : 1;
+                const labelText = truncateText(edge.linkLabel, 18);
+                const pillW = Math.max(46, labelText.length * 6 + 12);
+                const marker =
+                  isSelected || isConnected
+                    ? "url(#ci-arr-active)"
+                    : isRestricted
+                      ? "url(#ci-arr-restricted)"
+                      : "url(#ci-arr)";
+
+                return (
+                  <g
+                    key={edge.id}
+                    onClick={() => setSelection({ kind: "edge", id: edge.id })}
+                    style={{ cursor: "pointer", opacity }}
+                  >
+                    <path d={edge.d} fill="none" stroke="transparent" strokeWidth={12} />
+                    <path
+                      d={edge.d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={isSelected || isConnected ? 2 : 1.5}
+                      strokeDasharray={isRestricted ? "4 3" : undefined}
+                      markerEnd={marker}
+                    />
+                    <rect
+                      x={edge.labelX - pillW / 2}
+                      y={edge.labelY - 9}
+                      width={pillW}
+                      height={18}
+                      rx={9}
+                      fill={isSelected ? "#DEEBFF" : "#FFFFFF"}
+                      stroke={isSelected || isConnected ? "#4C9AFF" : "#DFE1E6"}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={edge.labelX}
+                      y={edge.labelY + 3.5}
+                      textAnchor="middle"
+                      fontFamily={FONT_SANS}
+                      fontSize={9.5}
+                      fontWeight={600}
+                      fill={isSelected || isConnected ? "#0747A6" : "#42526E"}
+                    >
+                      {labelText}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {layout.nodes.map((n) => {
+                const kindMeta = NODE_KIND_META[n.kind];
+                const statusMeta = NODE_STATUS_META[n.status];
+                const isSelected =
+                  effectiveSelection?.kind === "node" && effectiveSelection.id === n.id;
+                const isDimmed =
+                  effectiveSelection !== null &&
+                  connectedNodeIds.size > 0 &&
+                  !connectedNodeIds.has(n.id);
+                const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 24);
+                const subText = n.restricted
+                  ? `${n.suppressedCount ?? 1} hidden via asUser()`
+                  : truncateText(
+                      n.blockHash
+                        ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 8)}`
+                        : n.sourceId || n.hash?.slice(0, 12) || n.id,
+                      28,
+                    );
+                const badgeW = Math.max(44, statusMeta.label.length * 5.6 + 10);
+                const badgeX = n.x + n.width - badgeW - 8;
+                const badgeY = n.y + 8;
+
+                return (
+                  <g
+                    key={n.id}
+                    onClick={() => setSelection({ kind: "node", id: n.id })}
+                    style={{ cursor: "pointer", opacity: isDimmed ? 0.52 : 1 }}
+                  >
+                    <rect
+                      x={n.x}
+                      y={n.y}
+                      width={n.width}
+                      height={n.height}
+                      rx={6}
+                      fill={isSelected ? "#FFFFFF" : kindMeta.surface}
+                      stroke={isSelected ? "#0052CC" : kindMeta.border}
+                      strokeWidth={isSelected ? 2 : 1.2}
+                      strokeDasharray={n.restricted ? "5 3" : undefined}
+                    />
+                    <rect x={n.x} y={n.y} width={4} height={n.height} rx={2} fill={kindMeta.accent} />
+                    <text
+                      x={n.x + 12}
+                      y={n.y + 20}
+                      fontFamily={FONT_SANS}
+                      fontSize={9}
+                      fontWeight={700}
+                      fill={kindMeta.accent}
+                    >
+                      {kindMeta.label.toUpperCase()}
+                    </text>
+                    <rect
+                      x={badgeX}
+                      y={badgeY}
+                      width={badgeW}
+                      height={15}
+                      rx={7.5}
+                      fill={statusMeta.bg}
+                      stroke={statusMeta.border}
+                      strokeWidth={0.8}
+                    />
+                    <text
+                      x={badgeX + badgeW / 2}
+                      y={badgeY + 10.5}
+                      textAnchor="middle"
+                      fontFamily={FONT_SANS}
+                      fontSize={8.5}
+                      fontWeight={600}
+                      fill={statusMeta.fg}
+                    >
+                      {statusMeta.label}
+                    </text>
+                    <text
+                      x={n.x + 12}
+                      y={n.y + 42}
+                      fontFamily={FONT_SANS}
+                      fontSize={12}
+                      fontWeight={600}
+                      fill="#172B4D"
+                    >
+                      {displayLabel}
+                    </text>
+                    <text
+                      x={n.x + 12}
+                      y={n.y + 60}
+                      fontFamily={FONT_MONO}
+                      fontSize={9.5}
+                      fill="#5E6C84"
+                    >
+                      {subText}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+
+            <div style={styles.legend} aria-label="Status legend">
+              {(Object.keys(NODE_STATUS_META) as DiagramNodeStatus[]).map((status) => (
+                <StatusBadge key={status} status={status} />
+              ))}
+            </div>
+          </div>
+
+          <aside style={styles.detailPanel} aria-label="Selected item details">
+            {selectedNode && !selectedNode.restricted && (
+              <>
+                <div style={styles.detailRow}>
+                  <span style={styles.kindTag}>{NODE_KIND_META[selectedNode.kind].label}</span>
+                  <StatusBadge status={selectedNode.status} />
+                </div>
+                <strong style={styles.detailTitle}>{selectedNode.label}</strong>
+                {(selectedNode.sourceId || selectedNode.blockHash) && (
+                  <div style={styles.detailField}>
+                    <div style={styles.fieldLabel}>Evidence ID</div>
+                    <code style={styles.code}>
+                      {selectedNode.blockHash
+                        ? `${selectedNode.sourceId ?? selectedNode.id}#${selectedNode.blockHash}`
+                        : selectedNode.sourceId}
+                    </code>
+                  </div>
+                )}
+                {selectedNode.sectionPath && selectedNode.sectionPath.length > 0 && (
+                  <div style={styles.detailField}>
+                    <div style={styles.fieldLabel}>ADF section</div>
+                    <div style={styles.fieldVal}>
+                      {selectedNode.sectionPath.join(" / ")}
+                      {selectedNode.changeKind ? ` · ${selectedNode.changeKind}` : ""}
+                    </div>
+                  </div>
+                )}
+                {selectedNode.updatedAt && (
+                  <div style={styles.detailField}>
+                    <div style={styles.fieldLabel}>Timestamp</div>
+                    <div style={styles.fieldVal}>{selectedNode.updatedAt}</div>
+                  </div>
+                )}
+                {safeHttpsUrl(selectedNode.url) && (
+                  <a
+                    href={safeHttpsUrl(selectedNode.url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={styles.detailLink}
+                  >
+                    Open source in Jira / Confluence →
+                  </a>
+                )}
+              </>
+            )}
+
+            {selectedNode && selectedNode.restricted && (
+              <>
+                <div style={styles.detailRow}>
+                  <span style={styles.kindTag}>Restricted</span>
+                  <StatusBadge status="restricted" />
+                </div>
+                <strong style={styles.detailTitle}>Restricted source</strong>
+                <p style={styles.detailNote}>
+                  {selectedNode.suppressedCount ?? 1} linked item(s) could not be read under your
+                  Atlassian permissions (<code>asUser()</code>). No title, ID, hash, or URL is
+                  exposed.
+                </p>
+              </>
+            )}
+
+            {selectedEdge && (
+              <>
+                <div style={styles.detailRow}>
+                  <span style={styles.kindTag}>Relationship</span>
+                  <code style={styles.code}>{selectedEdge.linkLabel}</code>
+                </div>
+                <div style={styles.detailField}>
+                  <div style={styles.fieldLabel}>From → To</div>
+                  <div style={styles.fieldVal}>
+                    {nodeById.get(selectedEdge.from)?.restricted
+                      ? "Restricted source"
+                      : (nodeById.get(selectedEdge.from)?.label ?? selectedEdge.from)}{" "}
+                    →{" "}
+                    {nodeById.get(selectedEdge.to)?.restricted
+                      ? "Restricted source"
+                      : (nodeById.get(selectedEdge.to)?.label ?? selectedEdge.to)}
+                  </div>
+                </div>
+                {selectedEdge.evidenceIds && selectedEdge.evidenceIds.length > 0 && (
+                  <div style={styles.detailField}>
+                    <div style={styles.fieldLabel}>Verified evidence</div>
+                    <code style={styles.code}>{selectedEdge.evidenceIds.join(", ")}</code>
+                  </div>
+                )}
+              </>
+            )}
+
+            {!selectedNode && !selectedEdge && (
+              <p style={styles.detailNote}>Select any node or connector to inspect details.</p>
+            )}
+          </aside>
+        </div>
+      ) : (
+        <div style={styles.workflowWrap} aria-label={`Guided workflow for ${profileLabel}`}>
+          {steps.length === 0 ? (
+            <p style={styles.detailNote}>No workflow steps available for this view.</p>
+          ) : (
+            <ol style={styles.stepList}>
+              {steps.map((step) => (
+                <li key={step.stepNumber} style={styles.stepCard}>
+                  <div style={styles.stepHead}>
+                    <span style={styles.stepNum}>{step.stepNumber}</span>
+                    <strong style={styles.stepTitle}>{step.title}</strong>
+                    <StatusBadge status={step.status} />
+                  </div>
+                  <p style={styles.stepDetail}>{step.detail}</p>
+                  {step.evidenceIds.length > 0 && (
+                    <div style={styles.stepMeta}>
+                      Evidence: <code style={styles.code}>{step.evidenceIds.join(", ")}</code>
+                    </div>
+                  )}
+                  {step.codePaths && step.codePaths.length > 0 && (
+                    <div style={styles.stepMeta}>
+                      Code: <code style={styles.code}>{step.codePaths.join(", ")}</code>
+                    </div>
+                  )}
+                  {safeHttpsUrl(step.targetUrl) && (
+                    <a
+                      href={safeHttpsUrl(step.targetUrl)}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={styles.detailLink}
+                    >
+                      Open verified source →
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
     </section>
   );
 }
 
 export function SandboxPanel() {
   const [result, setResult] = useState<ReturnType<typeof runSandboxSimulation> | null>(null);
+  const [role, setRole] = useState("tech-lead");
+  const [familiarity, setFamiliarity] = useState("working");
   const [changedAt] = useState("2026-12-10T08:00:00.000Z");
-  const nodes = SANDBOX_NODES.map((n) => ({ id: n.id, label: n.label, hash: n.hash, updatedAt: n.updatedAt }));
+
+  const nodes: DiagramNode[] = useMemo(
+    () =>
+      SANDBOX_NODES.map((n) => {
+        if (n.id === "jira:AUTH-145") {
+          return {
+            id: n.id,
+            label: n.label,
+            kind: "current",
+            status: result?.drift ? "temporal_drift" : "verified",
+            sourceId: "AUTH-145",
+            hash: n.hash,
+            updatedAt: n.updatedAt,
+          };
+        }
+        if (n.id === "jira:AUTH-142") {
+          return {
+            id: n.id,
+            label: n.label,
+            kind: "blocker",
+            status: result ? "temporal_drift" : "verified",
+            sourceId: "AUTH-142",
+            hash: n.hash,
+            updatedAt: n.updatedAt,
+          };
+        }
+        if (n.id === "jira:QA-38") {
+          return {
+            id: n.id,
+            label: n.label,
+            kind: "downstream",
+            status: "verified",
+            sourceId: "QA-38",
+            hash: n.hash,
+            updatedAt: n.updatedAt,
+          };
+        }
+        if (n.kind === "decision") {
+          return {
+            id: n.id,
+            label: n.label,
+            kind: "decision",
+            status: "verified",
+            sourceId: n.id,
+            hash: n.hash,
+            updatedAt: n.updatedAt,
+          };
+        }
+        return {
+          id: n.id,
+          label: n.label,
+          kind: "spec",
+          status: result?.drift ? "temporal_drift" : "verified",
+          sourceId: n.id,
+          blockHash: n.hash,
+          sectionPath: ["Acceptance criteria"],
+          changeKind: result ? "requirementChanged" : undefined,
+          updatedAt: n.updatedAt,
+        };
+      }),
+    [result],
+  );
+
+  const edges: DiagramEdge[] = useMemo(
+    () =>
+      SANDBOX_EDGES.map((e, i) => ({
+        id: `sandbox-edge-${i}`,
+        from: e.from,
+        to: e.to,
+        linkLabel: e.type,
+        evidenceIds: [e.from],
+      })),
+    [],
+  );
+
+  const workflowSteps = useMemo(
+    () =>
+      buildGuidedWorkflowSteps({
+        issueKey: "AUTH-145",
+        role,
+        familiarity,
+        gaps: [
+          {
+            id: "sandbox-gap-1",
+            gapType: "outdatedDocument",
+            severity: "high",
+            explanation: "Demo spec section changed after work started.",
+            ruleId: "requirementChange",
+            ruleVersion: "v1",
+            detectedAt: changedAt,
+            evidence: [
+              {
+                sourceId: "page:sec-spec",
+                kind: "confluencePage",
+                title: "Security Spec",
+                url: "https://example.invalid/wiki/sec-spec",
+                sourceUpdatedAt: changedAt,
+                snapshotVersion: "4",
+                excerpt: null,
+              },
+            ],
+            blockEvidenceIds: ["page:sec-spec#a1b2c3d4e5f6a7b8"],
+            section: {
+              sectionId: "sec:demo",
+              headingPath: ["Acceptance criteria"],
+              changeKind: "requirementChanged",
+            },
+          },
+        ],
+        temporalDrift: result?.drift ? [{ documentId: "page:sec-spec" }] : [],
+        suppressedCount: 0,
+      }),
+    [role, familiarity, changedAt, result],
+  );
+
   return (
-    <section aria-label="Sandbox simulator" style={{ border: "1px dashed #974F0C", borderRadius: 8, padding: 12, marginBottom: 12, background: "#FFFAE6" }}>
-      <strong style={{ fontSize: 14 }}>Sandbox (demo data — not verified evidence)</strong>
-      <p style={{ fontSize: 12 }}>Dataset: AUTH-142, AUTH-145, QA-38, ADR-008, Security Spec.</p>
-      <button type="button" onClick={() => setResult(runSandboxSimulation(changedAt))} style={{ fontSize: 13, padding: "6px 12px", borderRadius: 4, border: "1px solid #DFE1E6", background: "#fff", cursor: "pointer" }}>
-        Simular cambio en especificación
-      </button>
-      <CausalTracer nodes={nodes} edges={SANDBOX_EDGES.map((e) => ({ from: e.from, to: e.to, type: e.type }))} suppressed={0} />
-      {result && <p style={{ fontSize: 13 }}>Affected: {result.affected.join(", ") || "none"} · Total blast {result.total}{result.drift ? " · Temporal drift detected" : ""}</p>}
+    <section
+      aria-label="Sandbox simulator"
+      style={{
+        border: "1px dashed #974F0C",
+        borderRadius: 8,
+        padding: 12,
+        marginBottom: 12,
+        background: "#FFFAE6",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: 8,
+          alignItems: "center",
+          justifyContent: "space-between",
+          marginBottom: 8,
+        }}
+      >
+        <div>
+          <strong style={{ fontSize: 14, color: "#172B4D" }}>
+            Sandbox (demo data — not verified evidence)
+          </strong>
+          <div style={{ fontSize: 12, color: "#5E6C84" }}>
+            Dataset: AUTH-142, AUTH-145, QA-38, ADR-008, Security Spec.
+          </div>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+          <select
+            aria-label="Sandbox profile"
+            value={familiarity === "onboarding" ? "onboarding" : role}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "onboarding") {
+                setRole("developer");
+                setFamiliarity("onboarding");
+              } else {
+                setRole(v);
+                setFamiliarity("working");
+              }
+            }}
+            style={styles.exportBtn}
+          >
+            <option value="onboarding">Junior / Onboarding</option>
+            <option value="developer">Senior</option>
+            <option value="tech-lead">Tech Lead</option>
+            <option value="qa">QA</option>
+            <option value="pm">PM</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setResult(runSandboxSimulation(changedAt))}
+            style={styles.exportBtn}
+          >
+            Simular cambio en especificación
+          </button>
+        </div>
+      </div>
+
+      <CausalTracer
+        nodes={nodes}
+        edges={edges}
+        workflowSteps={workflowSteps}
+        role={role}
+        familiarity={familiarity}
+        issueKey="AUTH-145"
+        checkedAt={changedAt}
+        lastCheckedAt={changedAt}
+        isSandbox={true}
+        suppressed={0}
+      />
+
+      {result && (
+        <p style={{ fontSize: 13, margin: "4px 0 0 0", color: "#172B4D" }}>
+          Affected: {result.affected.join(", ") || "none"} · Total blast {result.total}
+          {result.drift ? " · Temporal drift detected" : ""}
+        </p>
+      )}
     </section>
   );
 }
 
 export function BriefGroups(props: {
   briefs: BriefView[];
-  gapsById: Map<string, { explanation: string; section?: { headingPath: string[]; changeKind: string }; blockEvidenceIds?: string[] }>;
+  gapsById: Map<
+    string,
+    { explanation: string; section?: { headingPath: string[]; changeKind: string }; blockEvidenceIds?: string[] }
+  >;
 }) {
   const [open, setOpen] = useState(false);
   const grouped = useMemo(() => {
-    const g: Record<string, BriefView[]> = { CRITICAL: [], IMPORTANT: [], INFORMATIVE: [], ARCHIVED: [] };
-    for (const b of props.briefs) { const arr = g[b.relevance] ?? g.INFORMATIVE!; arr.push(b); }
+    const g: Record<string, BriefView[]> = {
+      CRITICAL: [],
+      IMPORTANT: [],
+      INFORMATIVE: [],
+      ARCHIVED: [],
+    };
+    for (const b of props.briefs) {
+      const arr = g[b.relevance] ?? g.INFORMATIVE!;
+      arr.push(b);
+    }
     return g;
   }, [props.briefs]);
   const primary = [...(grouped.CRITICAL ?? []), ...(grouped.IMPORTANT ?? [])];
   const secondary = [...(grouped.INFORMATIVE ?? []), ...(grouped.ARCHIVED ?? [])];
   const render = (b: BriefView) => (
-    <section key={b.id} style={{ border: "1px solid #DFE1E6", borderRadius: 8, padding: 12, marginBottom: 12, background: "#fff" }}>
-      <strong style={{ fontSize: 13 }}>{b.relevance} · {b.rootSourceId} · {b.count} finding(s)</strong>
+    <section
+      key={b.id}
+      style={{
+        border: "1px solid #DFE1E6",
+        borderRadius: 8,
+        padding: 12,
+        marginBottom: 12,
+        background: "#fff",
+      }}
+    >
+      <strong style={{ fontSize: 13 }}>
+        {b.relevance} · {b.rootSourceId} · {b.count} finding(s)
+      </strong>
       {b.items.map((it) => {
         const gap = props.gapsById.get(it.gapId);
         const section = gap?.section;
         const blockIds = gap?.blockEvidenceIds ?? it.evidenceIds.filter((id) => id.includes("#"));
         return (
           <div key={it.gapId} style={{ margin: "6px 0" }}>
-            <p style={{ fontSize: 12, margin: 0 }}>{it.ruleId} ({it.severity}) at {it.at} — evidence: {it.evidenceIds.join(", ")}</p>
+            <p style={{ fontSize: 12, margin: 0 }}>
+              {it.ruleId} ({it.severity}) at {it.at} — evidence: {it.evidenceIds.join(", ")}
+            </p>
             {section && (
               <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
-                Section {section.headingPath.length === 0 ? "document body" : section.headingPath.join(" / ")} · {section.changeKind}
+                Section{" "}
+                {section.headingPath.length === 0
+                  ? "document body"
+                  : section.headingPath.join(" / ")}{" "}
+                · {section.changeKind}
               </p>
             )}
             {blockIds.length > 0 && (
@@ -122,8 +840,21 @@ export function BriefGroups(props: {
       {primary.length === 0 && <p style={{ fontSize: 13 }}>No CRITICAL or IMPORTANT briefs.</p>}
       {secondary.length > 0 && (
         <>
-          <button type="button" onClick={() => setOpen(!open)} style={{ fontSize: 13, padding: "6px 10px", borderRadius: 4, border: "1px solid #DFE1E6", background: "#F4F5F7", cursor: "pointer" }}>
-            {open ? "Hide INFORMATIVE / ARCHIVED" : `Show INFORMATIVE / ARCHIVED (${secondary.length})`}
+          <button
+            type="button"
+            onClick={() => setOpen(!open)}
+            style={{
+              fontSize: 13,
+              padding: "6px 10px",
+              borderRadius: 4,
+              border: "1px solid #DFE1E6",
+              background: "#F4F5F7",
+              cursor: "pointer",
+            }}
+          >
+            {open
+              ? "Hide INFORMATIVE / ARCHIVED"
+              : `Show INFORMATIVE / ARCHIVED (${secondary.length})`}
           </button>
           {open && secondary.map(render)}
         </>
@@ -131,4 +862,141 @@ export function BriefGroups(props: {
     </div>
   );
 }
+
+const styles: Record<string, React.CSSProperties> = {
+  container: {
+    border: "1px solid #DFE1E6",
+    borderRadius: 8,
+    padding: 12,
+    marginBottom: 12,
+    background: "#FFFFFF",
+  },
+  header: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 8,
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+  },
+  title: { fontSize: 14, color: "#172B4D" },
+  subtitle: { fontSize: 11, color: "#5E6C84", marginTop: 2 },
+  controls: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" },
+  segmented: {
+    display: "inline-flex",
+    border: "1px solid #DFE1E6",
+    borderRadius: 6,
+    overflow: "hidden",
+    background: "#F4F5F7",
+  },
+  segActive: {
+    fontSize: 11,
+    fontWeight: 600,
+    padding: "5px 9px",
+    border: "none",
+    background: "#FFFFFF",
+    color: "#0052CC",
+    cursor: "pointer",
+  },
+  segIdle: {
+    fontSize: 11,
+    fontWeight: 500,
+    padding: "5px 9px",
+    border: "none",
+    background: "transparent",
+    color: "#42526E",
+    cursor: "pointer",
+  },
+  exportBtn: {
+    fontSize: 11,
+    fontWeight: 600,
+    padding: "5px 9px",
+    borderRadius: 6,
+    border: "1px solid #DFE1E6",
+    background: "#FFFFFF",
+    color: "#172B4D",
+    cursor: "pointer",
+  },
+  split: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 10,
+    alignItems: "stretch",
+  },
+  canvasWrap: { flex: "1 1 360px", minWidth: 260 },
+  legend: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 8,
+  },
+  detailPanel: {
+    flex: "0 1 210px",
+    minWidth: 190,
+    border: "1px solid #EBECF0",
+    borderRadius: 6,
+    background: "#FAFBFC",
+    padding: 10,
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+  },
+  detailRow: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 6,
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  kindTag: {
+    fontSize: 10,
+    fontWeight: 700,
+    textTransform: "uppercase",
+    letterSpacing: 0.4,
+    color: "#5E6C84",
+  },
+  detailTitle: { fontSize: 13, color: "#172B4D" },
+  detailField: { display: "flex", flexDirection: "column", gap: 2 },
+  fieldLabel: { fontSize: 10, fontWeight: 600, color: "#6B778C", textTransform: "uppercase" },
+  fieldVal: { fontSize: 11, color: "#172B4D", wordBreak: "break-word" },
+  detailNote: { fontSize: 11, color: "#5E6C84", margin: 0, lineHeight: 1.45 },
+  detailLink: { fontSize: 11, fontWeight: 600, color: "#0052CC", textDecoration: "none" },
+  code: {
+    fontFamily: FONT_MONO,
+    fontSize: 10.5,
+    background: "#EBECF0",
+    color: "#172B4D",
+    padding: "2px 4px",
+    borderRadius: 3,
+    wordBreak: "break-all",
+  },
+  workflowWrap: { paddingTop: 2 },
+  stepList: { listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 8 },
+  stepCard: {
+    border: "1px solid #DFE1E6",
+    borderRadius: 6,
+    padding: 10,
+    background: "#FAFBFC",
+    display: "flex",
+    flexDirection: "column",
+    gap: 4,
+  },
+  stepHead: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" },
+  stepNum: {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    width: 18,
+    height: 18,
+    borderRadius: 999,
+    background: "#0052CC",
+    color: "#FFFFFF",
+    fontSize: 10,
+    fontWeight: 700,
+  },
+  stepTitle: { fontSize: 12.5, color: "#172B4D", flex: 1 },
+  stepDetail: { fontSize: 12, color: "#42526E", margin: "2px 0 0 0", lineHeight: 1.45 },
+  stepMeta: { fontSize: 11, color: "#5E6C84" },
+};
+
 export { LEVELS };

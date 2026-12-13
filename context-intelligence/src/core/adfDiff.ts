@@ -18,6 +18,7 @@
  * block is not in the verified set.
  */
 
+import { diffLines, diffWords } from "diff";
 import { adfToText, type AdfNode } from "./adf";
 import { xhtmlToText } from "./xhtml";
 import { sha256Hex } from "./sha256";
@@ -75,6 +76,130 @@ export interface SectionEvidence {
   headingPath: string[];
 }
 
+export type TextDiffStatus = "added" | "removed" | "unchanged";
+
+export interface TextDiffSegment {
+  status: TextDiffStatus;
+  value: string;
+}
+
+export interface BlockDiffDetail {
+  blockHash: string;
+  beforeBlockHash?: string;
+  mode: "words" | "lines";
+  segments: TextDiffSegment[];
+}
+
+export const MAX_DIFF_SEGMENTS = 120;
+
+/**
+ * Produce structured added/removed/unchanged segments for a single block pair.
+ * Uses `diffLines` for multiline content and `diffWords` for inline prose.
+ */
+export function diffBlockText(
+  beforeText: string,
+  afterText: string,
+): { mode: "words" | "lines"; segments: TextDiffSegment[] } {
+  const mode: "words" | "lines" =
+    beforeText.includes("\n") || afterText.includes("\n") ? "lines" : "words";
+  const parts =
+    mode === "lines" ? diffLines(beforeText, afterText) : diffWords(beforeText, afterText);
+  const segments: TextDiffSegment[] = parts.slice(0, MAX_DIFF_SEGMENTS).map((part) => ({
+    status: part.added ? "added" : part.removed ? "removed" : "unchanged",
+    value: part.value,
+  }));
+  return { mode, segments };
+}
+
+function tokenOverlapScore(a: string, b: string): number {
+  const tokensA = new Set(a.split(" ").filter((t) => t.length > 0));
+  const tokensB = new Set(b.split(" ").filter((t) => t.length > 0));
+  if (tokensA.size === 0 || tokensB.size === 0) {
+    return 0;
+  }
+  let shared = 0;
+  for (const token of tokensA) {
+    if (tokensB.has(token)) {
+      shared += 1;
+    }
+  }
+  return shared / Math.max(tokensA.size, tokensB.size);
+}
+
+function buildBlockDiffs(
+  removed: SectionBlock[],
+  added: SectionBlock[],
+): BlockDiffDetail[] {
+  const details: BlockDiffDetail[] = [];
+  const usedAdded = new Set<number>();
+  const usedRemoved = new Set<number>();
+
+  // Pair removed & added blocks by highest token overlap first (min 0.25)
+  const pairs: Array<{ r: number; a: number; score: number }> = [];
+  for (let r = 0; r < removed.length; r += 1) {
+    for (let a = 0; a < added.length; a += 1) {
+      const score = tokenOverlapScore(removed[r]!.key, added[a]!.key);
+      if (score >= 0.25) {
+        pairs.push({ r, a, score });
+      }
+    }
+  }
+  pairs.sort((x, y) => y.score - x.score || x.r - y.r || x.a - y.a);
+  for (const pair of pairs) {
+    if (usedRemoved.has(pair.r) || usedAdded.has(pair.a)) {
+      continue;
+    }
+    usedRemoved.add(pair.r);
+    usedAdded.add(pair.a);
+    const beforeBlock = removed[pair.r]!;
+    const afterBlock = added[pair.a]!;
+    const diff = diffBlockText(beforeBlock.text, afterBlock.text);
+    details.push({
+      blockHash: afterBlock.blockHash,
+      beforeBlockHash: beforeBlock.blockHash,
+      mode: diff.mode,
+      segments: diff.segments,
+    });
+  }
+
+  // Fallback positional pairing for remaining blocks
+  const leftoverR = removed.map((block, i) => ({ block, i })).filter(({ i }) => !usedRemoved.has(i));
+  const leftoverA = added.map((block, i) => ({ block, i })).filter(({ i }) => !usedAdded.has(i));
+  const pairCount = Math.min(leftoverR.length, leftoverA.length);
+  for (let k = 0; k < pairCount; k += 1) {
+    const beforeBlock = leftoverR[k]!.block;
+    const afterBlock = leftoverA[k]!.block;
+    const diff = diffBlockText(beforeBlock.text, afterBlock.text);
+    details.push({
+      blockHash: afterBlock.blockHash,
+      beforeBlockHash: beforeBlock.blockHash,
+      mode: diff.mode,
+      segments: diff.segments,
+    });
+  }
+
+  for (let k = pairCount; k < leftoverR.length; k += 1) {
+    const beforeBlock = leftoverR[k]!.block;
+    details.push({
+      blockHash: beforeBlock.blockHash,
+      beforeBlockHash: beforeBlock.blockHash,
+      mode: beforeBlock.text.includes("\n") ? "lines" : "words",
+      segments: [{ status: "removed", value: beforeBlock.text }],
+    });
+  }
+
+  for (let k = pairCount; k < leftoverA.length; k += 1) {
+    const afterBlock = leftoverA[k]!.block;
+    details.push({
+      blockHash: afterBlock.blockHash,
+      mode: afterBlock.text.includes("\n") ? "lines" : "words",
+      segments: [{ status: "added", value: afterBlock.text }],
+    });
+  }
+
+  return details.slice(0, MAX_CHANGE_TEXTS);
+}
+
 export interface SectionChange {
   sectionId: string;
   headingPath: string[];
@@ -86,6 +211,8 @@ export interface SectionChange {
   changedBlocks: string[];
   removedBlockHashes: string[];
   addedBlockHashes: string[];
+  /** Word/line-level diff segments attached when `changeKind === "requirementChanged"`. */
+  blockDiffs?: BlockDiffDetail[];
   evidence: SectionEvidence[];
   truncated: boolean;
 }
@@ -427,15 +554,20 @@ export function diffSectionDocuments(
     const partner = afterByPath.get(pathKey);
     seen.add(pathKey);
     if (partner === undefined) {
+      const changeKind: SectionChangeKind = section.normative ? "requirementChanged" : "contextChanged";
+      const removedSlice = section.blocks.slice(0, MAX_CHANGE_TEXTS);
+      const blockDiffs: BlockDiffDetail[] | undefined =
+        changeKind === "requirementChanged" ? buildBlockDiffs(removedSlice, []) : undefined;
       const change: SectionChange = {
         sectionId: section.sectionId,
         headingPath: [...section.headingPath],
-        changeKind: section.normative ? "requirementChanged" : "contextChanged",
+        changeKind,
         addedBlocks: [],
-        removedBlocks: section.blocks.slice(0, MAX_CHANGE_TEXTS).map((block) => block.text),
+        removedBlocks: removedSlice.map((block) => block.text),
         changedBlocks: [],
         removedBlockHashes: section.blockHashes.slice(0, MAX_CHANGE_TEXTS),
         addedBlockHashes: [],
+        ...(blockDiffs && blockDiffs.length > 0 ? { blockDiffs } : {}),
         evidence: section.blockHashes.slice(0, MAX_CHANGE_TEXTS).map((blockHash) => ({
           sourceId,
           sectionId: section.sectionId,
@@ -456,6 +588,8 @@ export function diffSectionDocuments(
     }
     const added = pair.added.slice(0, MAX_CHANGE_TEXTS);
     const removed = pair.removed.slice(0, MAX_CHANGE_TEXTS);
+    const blockDiffs: BlockDiffDetail[] | undefined =
+      changeKind === "requirementChanged" ? buildBlockDiffs(removed, added) : undefined;
     const evidenceHashes = [
       ...removed.map((block) => block.blockHash),
       ...added.map((block) => block.blockHash),
@@ -473,6 +607,7 @@ export function diffSectionDocuments(
         .map(({ after: a }) => a.text),
       removedBlockHashes: removed.map((block) => block.blockHash),
       addedBlockHashes: added.map((block) => block.blockHash),
+      ...(blockDiffs && blockDiffs.length > 0 ? { blockDiffs } : {}),
       evidence: [...new Set(evidenceHashes)].map((blockHash) => ({
         sourceId,
         sectionId: partner.sectionId,
@@ -488,15 +623,20 @@ export function diffSectionDocuments(
     if (seen.has(pathKey)) {
       continue;
     }
+    const changeKind: SectionChangeKind = section.normative ? "requirementChanged" : "contextAdded";
+    const addedSlice = section.blocks.slice(0, MAX_CHANGE_TEXTS);
+    const blockDiffs: BlockDiffDetail[] | undefined =
+      changeKind === "requirementChanged" ? buildBlockDiffs([], addedSlice) : undefined;
     changes.push({
       sectionId: section.sectionId,
       headingPath: [...section.headingPath],
-      changeKind: section.normative ? "requirementChanged" : "contextAdded",
-      addedBlocks: section.blocks.slice(0, MAX_CHANGE_TEXTS).map((block) => block.text),
+      changeKind,
+      addedBlocks: addedSlice.map((block) => block.text),
       removedBlocks: [],
       changedBlocks: [],
       removedBlockHashes: [],
       addedBlockHashes: section.blockHashes.slice(0, MAX_CHANGE_TEXTS),
+      ...(blockDiffs && blockDiffs.length > 0 ? { blockDiffs } : {}),
       evidence: section.blockHashes.slice(0, MAX_CHANGE_TEXTS).map((blockHash) => ({
         sourceId,
         sectionId: section.sectionId,

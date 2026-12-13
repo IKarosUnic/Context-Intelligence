@@ -211,6 +211,8 @@ export interface ContextGap {
   sectionId?: string;
   headingPath?: string[];
   changeKind?: "requirementChanged" | "contextChanged" | "contextAdded" | "cosmetic";
+  /** Structured word/line diffs for verified normative requirement changes. */
+  blockDiffs?: import("./adfDiff").BlockDiffDetail[];
   resolvedAt?: string;
   supersededById?: string;
 }

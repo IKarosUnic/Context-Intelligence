@@ -13,9 +13,12 @@
   "dependencies": {
     "@forge/api": "8.6.0",
     "@forge/kvs": "2.1.4",
-    "@forge/resolver": "2.0.2"
+    "@forge/resolver": "2.0.2",
+    "diff": "^9.0.0",
+    "minisearch": "^7.2.0"
   },
   "devDependencies": {
+    "@types/diff": "^7.0.2",
     "@types/node": "24.10.0",
     "typescript": "5.9.3"
   },

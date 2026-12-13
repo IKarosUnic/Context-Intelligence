@@ -13,6 +13,7 @@
  * - a strict score and matched-term threshold.
  */
 
+import MiniSearch from "minisearch";
 import type { SectionDocument } from "./adfDiff";
 
 export interface DiscoveryBlock {
@@ -62,6 +63,8 @@ export interface DiscoveryOptions {
   maxResults?: number;
   /** Sources already linked to the issue: never suggested again. */
   excludeSourceIds?: ReadonlySet<string>;
+  /** MiniSearch fuzzy edit-distance factor (or boolean). Default: 0.2 for terms >= 5 chars. */
+  fuzzy?: number | boolean;
 }
 
 const STOPWORDS = new Set([
@@ -269,25 +272,74 @@ export function discover(
     return [];
   }
 
-  const matches: DiscoveryMatch[] = [];
+  // Ephemeral in-memory MiniSearch index built ONLY from the already-verified,
+  // non-excluded candidate pool returned by `asUser()`.
+  interface IndexedCandidate {
+    id: string;
+    title: string;
+    headings: string;
+    blocks: string;
+  }
+  const byId = new Map<string, DiscoveryDocument>();
+  const indexed: IndexedCandidate[] = [];
   for (const candidate of pool) {
-    const text = documentText(candidate);
-    const docTerms = new Set(tokenize(text));
-    const matched = queryTerms.filter((term) => docTerms.has(term));
-    if (matched.length < minMatchedTerms) {
+    byId.set(candidate.sourceId, candidate);
+    indexed.push({
+      id: candidate.sourceId,
+      title: candidate.title,
+      headings: candidate.sections.map((s) => s.headingPath.join(" ")).join("\n"),
+      blocks: candidate.sections.flatMap((s) => s.blocks.map((b) => b.text)).join("\n"),
+    });
+  }
+
+  const miniSearch = new MiniSearch<IndexedCandidate>({
+    fields: ["title", "headings", "blocks"],
+    storeFields: ["title"],
+    tokenize: (text) => tokenize(text),
+    processTerm: (term) => term,
+  });
+  miniSearch.addAll(indexed);
+
+  const fuzzy =
+    options.fuzzy !== undefined
+      ? options.fuzzy
+      : (term: string) => (term.length >= 5 ? 0.2 : false);
+
+  const hits = miniSearch.search(queryText(query), {
+    boost: { title: 2.0, headings: 1.5, blocks: 1.0 },
+    fuzzy,
+    prefix: false,
+    combineWith: "OR",
+  });
+
+  const matches: DiscoveryMatch[] = [];
+  for (const hit of hits) {
+    const candidate = byId.get(String(hit.id));
+    if (candidate === undefined) {
       continue;
     }
+    const matchedDocTerms = [...new Set(Object.keys(hit.match))];
+    const matchedTerms = [...new Set([...matchedDocTerms, ...hit.terms])];
+    if (matchedTerms.length < minMatchedTerms) {
+      continue;
+    }
+    const coverageTerms = queryTerms.filter(
+      (term) => hit.terms.includes(term) || matchedDocTerms.includes(term),
+    );
     const coverage =
-      matched.reduce((sum, term) => sum + idf(term, pool), 0) / totalIdf;
+      coverageTerms.reduce((sum, term) => sum + idf(term, pool), 0) / totalIdf;
+    const text = documentText(candidate);
     const docEntities = new Set(entitiesOf(text));
     const sharedEntities = [...queryEntities].filter((entity) => docEntities.has(entity));
     const entityOverlap =
       queryEntities.size === 0 ? 0 : sharedEntities.length / queryEntities.size;
-    const score = Math.round((0.7 * coverage + 0.3 * entityOverlap) * 1000) / 1000;
+    const bm25Norm = hit.score / (hit.score + 2.5);
+    const score =
+      Math.round((0.5 * bm25Norm + 0.3 * coverage + 0.2 * entityOverlap) * 1000) / 1000;
     if (score < minScore) {
       continue;
     }
-    const ranked = [...matched].sort((a, b) => idf(b, pool) - idf(a, pool));
+    const ranked = [...matchedDocTerms].sort((a, b) => idf(b, pool) - idf(a, pool));
     matches.push({
       sourceId: candidate.sourceId,
       kind: candidate.kind,

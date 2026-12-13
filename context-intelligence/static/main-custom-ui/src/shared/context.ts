@@ -39,6 +39,18 @@ export interface EvidenceView {
   excerpt: string | null;
 }
 
+export interface TextDiffSegmentView {
+  status: "added" | "removed" | "unchanged";
+  value: string;
+}
+
+export interface BlockDiffView {
+  blockHash: string;
+  beforeBlockHash?: string;
+  mode: "words" | "lines";
+  segments: TextDiffSegmentView[];
+}
+
 export interface GapView {
   id: string;
   gapType: string;
@@ -52,7 +64,12 @@ export interface GapView {
   /** L6: verified block evidence (`sourceId#blockHash`). */
   blockEvidenceIds?: string[];
   /** L6: structural section that produced a requirementChange gap. */
-  section?: { sectionId: string; headingPath: string[]; changeKind: string };
+  section?: {
+    sectionId: string;
+    headingPath: string[];
+    changeKind: string;
+    blockDiffs?: BlockDiffView[];
+  };
 }
 
 export interface AssessmentView {
@@ -149,6 +166,43 @@ function parseGap(value: unknown): GapView | null {
     return null;
   }
   const rawSection = isRecord(value["section"]) ? value["section"] : null;
+  const rawBlockDiffs =
+    rawSection !== null && Array.isArray(rawSection["blockDiffs"])
+      ? rawSection["blockDiffs"]
+          .filter(isRecord)
+          .map((diff): BlockDiffView | null => {
+            const blockHash = typeof diff["blockHash"] === "string" ? diff["blockHash"] : "";
+            const mode = diff["mode"] === "lines" ? "lines" : diff["mode"] === "words" ? "words" : null;
+            if (!blockHash || mode === null || !Array.isArray(diff["segments"])) {
+              return null;
+            }
+            const segments: TextDiffSegmentView[] = diff["segments"]
+              .filter(isRecord)
+              .map((seg): TextDiffSegmentView | null => {
+                const status = seg["status"];
+                if (
+                  (status === "added" || status === "removed" || status === "unchanged") &&
+                  typeof seg["value"] === "string"
+                ) {
+                  return { status, value: seg["value"] };
+                }
+                return null;
+              })
+              .filter((seg): seg is TextDiffSegmentView => seg !== null);
+            if (segments.length === 0) {
+              return null;
+            }
+            return {
+              blockHash,
+              ...(typeof diff["beforeBlockHash"] === "string"
+                ? { beforeBlockHash: diff["beforeBlockHash"] }
+                : {}),
+              mode,
+              segments,
+            };
+          })
+          .filter((diff): diff is BlockDiffView => diff !== null)
+      : [];
   const section =
     rawSection !== null &&
     typeof rawSection["sectionId"] === "string" &&
@@ -159,6 +213,7 @@ function parseGap(value: unknown): GapView | null {
             ? rawSection["headingPath"].filter((part): part is string => typeof part === "string")
             : [],
           changeKind: rawSection["changeKind"],
+          ...(rawBlockDiffs.length > 0 ? { blockDiffs: rawBlockDiffs } : {}),
         }
       : undefined;
   const severity = value["severity"];
@@ -485,6 +540,7 @@ export interface DiscoveryMatchView {
   score: number;
   matchedTerms: string[];
   evidence: DiscoveryEvidenceView[];
+  evidenceClass?: string;
 }
 
 export interface ContradictionSideView {
@@ -565,6 +621,9 @@ export function parseDiscovery(value: unknown): DiscoveryView {
                 : [],
             }))
           : [],
+        ...(typeof item["evidenceClass"] === "string"
+          ? { evidenceClass: item["evidenceClass"] }
+          : {}),
       }))
     : [];
   const contradictions = Array.isArray(value["contradictions"])

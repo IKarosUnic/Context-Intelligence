@@ -127,6 +127,182 @@ describe("deterministic discovery", () => {
     assert.ok(matches[0]!.matchedTerms.includes("session"));
     assert.ok(matches[0]!.score >= 0.3);
   });
+
+  it("ranks stronger BM25 matches higher and supports fuzzy matching with block hashes", () => {
+    const strong = page(
+      "page:bm25-strong",
+      "Authentication Policy",
+      "<h2>OAuth Session Rotation</h2><p>OAuth session rotation and refresh token TTL policy must enforce strict rotation.</p>",
+    );
+    const weak = page(
+      "page:bm25-weak",
+      "General Handbook",
+      "<h2>Notes</h2><p>Developers occasionally rotate a local session file during setup.</p>",
+    );
+    const query = {
+      issueKey: "jira:CI-99",
+      title: "OAuth session rotation policy",
+      text: "Implement OAuth session rotation with refresh token TTL.",
+    };
+    const ranked = discover(query, [weak, strong]);
+    assert.ok(ranked.length >= 1);
+    assert.equal(ranked[0]!.sourceId, "page:bm25-strong");
+    assert.equal(ranked[0]!.evidenceClass, "suggested_discovery");
+    assert.ok(ranked[0]!.evidence.length > 0);
+    for (const ev of ranked[0]!.evidence) {
+      assert.equal(ev.sourceId, "page:bm25-strong");
+      assert.match(ev.blockHash, /^[0-9a-f]{16}$/);
+    }
+
+    // Fuzzy query with minor typos ("authentcation", "rotaton") still discovers the page
+    const fuzzyQuery = {
+      issueKey: "jira:CI-100",
+      title: "Authentcation sesson rotaton",
+      text: "Update authentcation token polcy.",
+    };
+    const fuzzyMatches = discover(fuzzyQuery, [strong, UNRELATED], { minScore: 0.2 });
+    assert.ok(fuzzyMatches.length >= 1);
+    assert.equal(fuzzyMatches[0]!.sourceId, "page:bm25-strong");
+    assert.equal(fuzzyMatches[0]!.evidenceClass, "suggested_discovery");
+    assert.ok(fuzzyMatches[0]!.evidence.every((ev) => ev.sourceId === "page:bm25-strong"));
+  });
+
+  it("isolates 403/404 pages out of MiniSearch index in loadDiscovery", async () => {
+    const backend = createFakeStorage();
+    const store = createEntityStore({
+      backend,
+      cloudId: CLOUD,
+      clock: fixedClock("2026-12-12T10:00:00.000Z"),
+    });
+    const repos = createRepositories(store);
+
+    const makePageRecord = (id: string, title: string): SourceRecord => ({
+      id,
+      cloudId: CLOUD,
+      kind: "confluencePage",
+      sourceId: id.slice("page:".length),
+      url: `https://example.atlassian.net/wiki/pages/${id.slice("page:".length)}`,
+      title,
+      excerpt: title,
+      contentHash: "b".repeat(64),
+      snapshotVersion: "1",
+      sourceUpdatedAt: "2026-12-12T09:00:00.000Z",
+      ingestedAt: "2026-12-12T09:00:00.000Z",
+      lastSeenAt: "2026-12-12T09:00:00.000Z",
+      bodyState: "present",
+      textOwnerAccountId: null,
+      statusCategory: null,
+      assigneeAccountId: null,
+      deleted: false,
+      truncated: false,
+    });
+
+    await repos.sources.save(makePageRecord("page:501", "Allowed OAuth Spec"));
+    await repos.sources.save(makePageRecord("page:502", "SECRET FORBIDDEN PAGE"));
+    await repos.sources.save(makePageRecord("page:503", "DELETED MISSING PAGE"));
+
+    const issueDoc = sectionsFromXhtml(
+      "<h2>Requirements</h2><p>The OAuth gateway must enforce token TTL rotation and HTTP 429.</p>",
+    );
+    const hydrated: HydratedIssueContext = {
+      issue: {
+        id: "jira:CI-42",
+        cloudId: CLOUD,
+        kind: "jiraIssue",
+        sourceId: "CI-42",
+        url: "https://example.atlassian.net/browse/CI-42",
+        title: "OAuth token TTL rotation",
+        excerpt: "OAuth token TTL rotation and HTTP 429",
+        contentHash: "a".repeat(64),
+        snapshotVersion: null,
+        sourceUpdatedAt: "2026-12-12T09:30:00.000Z",
+        ingestedAt: "2026-12-12T09:30:00.000Z",
+        lastSeenAt: "2026-12-12T09:30:00.000Z",
+        bodyState: "present",
+        textOwnerAccountId: null,
+        statusCategory: "indeterminate",
+        assigneeAccountId: null,
+        deleted: false,
+        truncated: false,
+      },
+      pages: [],
+      issueDocument: issueDoc,
+      sectionTrees: [],
+      linkedDocuments: [],
+      response: {
+        issue: {
+          key: "CI-42",
+          summary: "OAuth token TTL rotation",
+          url: "https://example.atlassian.net/browse/CI-42",
+          updatedAt: "2026-12-12T09:30:00.000Z",
+        },
+        assessment: null,
+        gaps: [],
+        hiddenGapCount: 0,
+        suppressedEvidenceCount: 0,
+        coverage: {
+          issueRead: 1,
+          pagesWithContent: 0,
+          pagesEmpty: 0,
+          pagesBodyUnavailable: 0,
+          pagesNotFound: 0,
+          pagesForbidden: 0,
+          pagesUnreadable: 0,
+          pagesNotChecked: 0,
+          linksTruncated: false,
+          pagesTruncated: false,
+          truncated: false,
+        },
+        identityMode: "asUser",
+        checkedAt: "2026-12-12T10:00:00.000Z",
+        lastCheckedAt: null,
+      },
+    };
+
+    const result = await loadDiscovery(
+      {
+        cloudId: CLOUD,
+        issueKey: "CI-42",
+        nowIso: "2026-12-12T10:00:00.000Z",
+      },
+      {
+        hydrate: async () => hydrated,
+        store,
+        readPage: async (pageId) => {
+          if (pageId === "501") {
+            return {
+              status: 200,
+              body: {
+                _links: { webui: "/wiki/spaces/SEC/pages/501" },
+                body: {
+                  storage: {
+                    value:
+                      "<h2>OAuth Spec</h2><p>The OAuth gateway enforces token TTL rotation and returns HTTP 429.</p>",
+                  },
+                },
+              },
+            };
+          }
+          if (pageId === "502") {
+            return { status: 403 };
+          }
+          return { status: 404 };
+        },
+      },
+    );
+
+    assert.equal(result.candidatesChecked, 1);
+    assert.equal(result.candidatesSkipped, 2);
+    assert.equal(result.discovery.length, 1);
+    assert.equal(result.discovery[0]!.sourceId, "page:501");
+    assert.equal(result.discovery[0]!.evidenceClass, "suggested_discovery");
+
+    const serialized = JSON.stringify(result);
+    assert.equal(serialized.includes("502"), false);
+    assert.equal(serialized.includes("SECRET FORBIDDEN PAGE"), false);
+    assert.equal(serialized.includes("503"), false);
+    assert.equal(serialized.includes("DELETED MISSING PAGE"), false);
+  });
 });
 
 describe("normative contradictions", () => {

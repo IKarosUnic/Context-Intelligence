@@ -147,6 +147,30 @@ Not verified — this terminal has no Forge login; owner capture pending
   and CSP/XSS-safe HTML export).
 - Live Atlassian browser verification of the updated UI: NOT VERIFIED.
 
+## Implemented + Tested (MiniSearch BM25 + Diff + React Flow/Dagre, 12 Dec 2026)
+
+- Backend dependencies: `minisearch` 7.2.0 (MIT), `diff` 9.0.0 (BSD-3-Clause),
+  `@types/diff` 7.0.2 (MIT). UI dependencies: `@xyflow/react` 13.1.0 (MIT),
+  `@dagrejs/dagre` 3.1.5 (MIT), `@types/dagre` 0.7.54 (MIT).
+- `src/core/discovery.ts`: ephemeral in-memory `MiniSearch` BM25 + fuzzy index
+  over `title`, `headings`, and `blocks` built exclusively from `asUser()`-verified,
+  non-excluded candidates. Every suggestion carries `evidenceClass: "suggested_discovery"`
+  and cites real `sourceId#blockHash` evidence.
+- `src/core/adfDiff.ts`: `diffBlockText` (`diffWords` / `diffLines`) emits structured
+  `added` / `removed` / `unchanged` segments on `requirementChanged` sections
+  (`blockDiffs`), propagated strictly through P11-verified evidence in
+  `types.ts`, `rules.ts`, `panel.ts`, `context.ts`, and `exportContextDiagram.ts`
+  (never onto `restricted` nodes).
+- `static/main-custom-ui/src/shared/CausalPanel.tsx`: interactive `@xyflow/react`
+  graph with `@dagrejs/dagre` directed layout, differentiated custom nodes
+  (`Confluence Spec`, `ADR Decision`, `Blocker`, `Current Issue`, `Downstream Impact`,
+  neutral dashed `Restricted source`), zoom/fit `<Controls>`, `<MiniMap>`, visual
+  red/green block diff inspector, and **Vista de Grafo** / **Flujo Guiado por Rol**
+  switcher. `@xyflow/react/dist/style.css` is bundled locally (`context-*.css`).
+- Tests: 322/322 pass (new `test/blockDiff.test.ts` + BM25/fuzzy/`asUser()` tests
+  in `test/discoveryAndContradictions.test.ts`). `forge lint --non-interactive`:
+  No issues found. Live Atlassian browser verification: NOT VERIFIED.
+
 ## Not verified (real Atlassian)
 
 - Live deploy/install state (owner reports Forge app v3 deployed in

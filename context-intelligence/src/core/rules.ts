@@ -371,6 +371,9 @@ export function requirementChangeGap(
     sectionId: change.sectionId,
     headingPath: [...change.headingPath],
     changeKind: change.changeKind,
+    ...(change.blockDiffs && change.blockDiffs.length > 0
+      ? { blockDiffs: change.blockDiffs }
+      : {}),
   };
 }
 

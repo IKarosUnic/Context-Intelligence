@@ -1,11 +1,24 @@
 import { useMemo, useState } from "react";
-import type { BlastView, BriefView } from "./context";
+import {
+  Background,
+  Controls,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import dagre from "@dagrejs/dagre";
+import type { BlastView, BlockDiffView, BriefView } from "./context";
 import {
   NODE_KIND_META,
   NODE_STATUS_META,
   buildGuidedWorkflowSteps,
   downloadContextDiagramHtml,
-  layoutContextGraph,
   resolveProfileLabel,
   safeHttpsUrl,
   truncateText,
@@ -125,12 +138,247 @@ function StatusBadge({ status }: { status: DiagramNodeStatus }) {
   );
 }
 
+const FLOW_NODE_WIDTH = 224;
+const FLOW_NODE_HEIGHT = 86;
+
+type ContextFlowNodeData = {
+  diagramNode: DiagramNode;
+  selected: boolean;
+  dimmed: boolean;
+};
+
+type ContextFlowNodeType = Node<ContextFlowNodeData, "contextNode">;
+
+function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
+  const n = data.diagramNode;
+  const kindMeta = NODE_KIND_META[n.kind];
+  const statusMeta = NODE_STATUS_META[n.status];
+  const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 24);
+  const subText = n.restricted
+    ? `${n.suppressedCount ?? 1} hidden via asUser()`
+    : truncateText(
+        n.blockHash
+          ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 8)}`
+          : n.sourceId || n.hash?.slice(0, 12) || n.id,
+        28,
+      );
+
+  return (
+    <div
+      style={{
+        width: FLOW_NODE_WIDTH,
+        height: FLOW_NODE_HEIGHT,
+        borderRadius: 6,
+        background: data.selected ? "#FFFFFF" : kindMeta.surface,
+        border: `${data.selected ? 2 : 1.2}px ${n.restricted ? "dashed" : "solid"} ${
+          data.selected ? "#0052CC" : kindMeta.border
+        }`,
+        borderLeft: `4px solid ${kindMeta.accent}`,
+        padding: "8px 10px 8px 10px",
+        boxSizing: "border-box",
+        opacity: data.dimmed ? 0.52 : 1,
+        fontFamily: FONT_SANS,
+        cursor: "pointer",
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+      }}
+    >
+      <Handle
+        type="target"
+        position={Position.Left}
+        style={{ background: kindMeta.accent, width: 7, height: 7, border: "1px solid #FFFFFF" }}
+      />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+        <span style={{ fontSize: 9, fontWeight: 700, color: kindMeta.accent, letterSpacing: 0.3 }}>
+          {kindMeta.label.toUpperCase()}
+        </span>
+        <span
+          style={{
+            fontSize: 8.5,
+            fontWeight: 600,
+            padding: "1px 6px",
+            borderRadius: 999,
+            background: statusMeta.bg,
+            color: statusMeta.fg,
+            border: `1px solid ${statusMeta.border}`,
+            whiteSpace: "nowrap",
+          }}
+        >
+          {statusMeta.label}
+        </span>
+      </div>
+      <div
+        style={{
+          fontSize: 12,
+          fontWeight: 600,
+          color: "#172B4D",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+        title={n.restricted ? "Restricted source" : n.label}
+      >
+        {displayLabel}
+      </div>
+      <div
+        style={{
+          fontSize: 9.5,
+          fontFamily: FONT_MONO,
+          color: "#5E6C84",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {subText}
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        style={{ background: kindMeta.accent, width: 7, height: 7, border: "1px solid #FFFFFF" }}
+      />
+    </div>
+  );
+}
+
+const NODE_TYPES = { contextNode: ContextFlowNode };
+
+function buildReactFlowGraph(
+  nodes: DiagramNode[],
+  edges: DiagramEdge[],
+  selection: SelectionState,
+  connectedNodeIds: Set<string>,
+): { flowNodes: ContextFlowNodeType[]; flowEdges: Edge[] } {
+  const g = new dagre.graphlib.Graph();
+  g.setDefaultEdgeLabel(() => ({}));
+  g.setGraph({
+    rankdir: "LR",
+    nodesep: 38,
+    ranksep: 68,
+    marginx: 20,
+    marginy: 20,
+  });
+
+  for (const n of nodes) {
+    g.setNode(n.id, { width: FLOW_NODE_WIDTH, height: FLOW_NODE_HEIGHT });
+  }
+  for (const e of edges) {
+    if (g.hasNode(e.from) && g.hasNode(e.to)) {
+      g.setEdge(e.from, e.to);
+    }
+  }
+  dagre.layout(g);
+
+  const flowNodes: ContextFlowNodeType[] = nodes.map((n) => {
+    const pos = g.node(n.id) as { x: number; y: number } | undefined;
+    const isSelected = selection?.kind === "node" && selection.id === n.id;
+    const isDimmed =
+      selection !== null && connectedNodeIds.size > 0 && !connectedNodeIds.has(n.id);
+    return {
+      id: n.id,
+      type: "contextNode",
+      position: {
+        x: (pos?.x ?? FLOW_NODE_WIDTH / 2) - FLOW_NODE_WIDTH / 2,
+        y: (pos?.y ?? FLOW_NODE_HEIGHT / 2) - FLOW_NODE_HEIGHT / 2,
+      },
+      data: {
+        diagramNode: n,
+        selected: isSelected,
+        dimmed: isDimmed,
+      },
+      draggable: false,
+      selectable: true,
+    };
+  });
+
+  const flowEdges: Edge[] = edges.map((e) => {
+    const isSelected = selection?.kind === "edge" && selection.id === e.id;
+    const isConnected =
+      selection?.kind === "node" && (e.from === selection.id || e.to === selection.id);
+    const isRestricted = e.linkLabel === "restricted";
+    const stroke =
+      isSelected || isConnected ? "#0052CC" : isRestricted ? "#8993A4" : "#5E6C84";
+    const opacity = selection && !isSelected && !isConnected ? 0.4 : 1;
+    return {
+      id: e.id,
+      source: e.from,
+      target: e.to,
+      type: "smoothstep",
+      label: truncateText(e.linkLabel, 20),
+      labelStyle: {
+        fontFamily: FONT_SANS,
+        fontSize: 9.5,
+        fontWeight: 600,
+        fill: isSelected || isConnected ? "#0747A6" : "#42526E",
+      },
+      labelBgStyle: {
+        fill: isSelected ? "#DEEBFF" : "#FFFFFF",
+        stroke: isSelected || isConnected ? "#4C9AFF" : "#DFE1E6",
+        strokeWidth: 1,
+      },
+      labelBgPadding: [6, 3] as [number, number],
+      labelBgBorderRadius: 9,
+      style: {
+        stroke,
+        strokeWidth: isSelected || isConnected ? 2 : 1.5,
+        strokeDasharray: isRestricted ? "4 3" : undefined,
+        opacity,
+      },
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: stroke,
+        width: 14,
+        height: 14,
+      },
+    };
+  });
+
+  return { flowNodes, flowEdges };
+}
+
+function BlockDiffViewer({ diffs }: { diffs: BlockDiffView[] }) {
+  return (
+    <div style={styles.detailField} aria-label="Visual block diff">
+      <div style={styles.fieldLabel}>Normative block diff</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {diffs.map((diff, idx) => (
+          <div key={`${diff.blockHash}-${idx}`} style={styles.diffCard}>
+            <div style={styles.diffMeta}>
+              <code style={styles.code}>#{diff.blockHash.slice(0, 8)}</code>
+              <span>{diff.mode === "lines" ? "lines" : "words"}</span>
+            </div>
+            <div style={styles.diffBody}>
+              {diff.segments.map((seg, segIdx) => {
+                if (seg.status === "added") {
+                  return (
+                    <span key={segIdx} style={styles.diffAdded}>
+                      {seg.value}
+                    </span>
+                  );
+                }
+                if (seg.status === "removed") {
+                  return (
+                    <span key={segIdx} style={styles.diffRemoved}>
+                      {seg.value}
+                    </span>
+                  );
+                }
+                return <span key={segIdx}>{seg.value}</span>;
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function CausalTracer(props: CausalTracerProps) {
   const [viewMode, setViewMode] = useState<"graph" | "workflow">("graph");
   const [selection, setSelection] = useState<SelectionState>(null);
 
   const profileLabel = resolveProfileLabel(props.role ?? "developer", props.familiarity);
-  const layout = useMemo(() => layoutContextGraph(props.nodes, props.edges), [props.nodes, props.edges]);
   const nodeById = useMemo(() => new Map(props.nodes.map((n) => [n.id, n])), [props.nodes]);
 
   const effectiveSelection: SelectionState = useMemo(() => {
@@ -173,6 +421,11 @@ export function CausalTracer(props: CausalTracerProps) {
     }
     return ids;
   }, [effectiveSelection, props.edges]);
+
+  const { flowNodes, flowEdges } = useMemo(
+    () => buildReactFlowGraph(props.nodes, props.edges, effectiveSelection, connectedNodeIds),
+    [props.nodes, props.edges, effectiveSelection, connectedNodeIds],
+  );
 
   const steps = useMemo(() => props.workflowSteps ?? [], [props.workflowSteps]);
 
@@ -218,7 +471,7 @@ export function CausalTracer(props: CausalTracerProps) {
               onClick={() => setViewMode("graph")}
               style={viewMode === "graph" ? styles.segActive : styles.segIdle}
             >
-              Context Graph
+              Vista de Grafo
             </button>
             <button
               type="button"
@@ -227,7 +480,7 @@ export function CausalTracer(props: CausalTracerProps) {
               onClick={() => setViewMode("workflow")}
               style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
             >
-              Guided Workflow
+              Flujo Guiado por Rol
             </button>
           </div>
           <button type="button" onClick={handleExport} style={styles.exportBtn}>
@@ -239,187 +492,42 @@ export function CausalTracer(props: CausalTracerProps) {
       {viewMode === "graph" ? (
         <div style={styles.split}>
           <div style={styles.canvasWrap}>
-            <svg
-              viewBox={`0 0 ${layout.width} ${layout.height}`}
-              width="100%"
-              style={{ display: "block", maxHeight: 340 }}
-              role="img"
-              aria-label="Causal path diagram"
+            <div
+              style={{
+                height: 360,
+                width: "100%",
+                borderRadius: 8,
+                border: "1px solid #DFE1E6",
+                background: "#FAFBFC",
+                overflow: "hidden",
+              }}
+              aria-label="Interactive causal path diagram"
             >
-              <defs>
-                <marker id="ci-arr" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                  <path d="M0,1 L7,4 L0,7 Z" fill="#5E6C84" />
-                </marker>
-                <marker id="ci-arr-active" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                  <path d="M0,1 L7,4 L0,7 Z" fill="#0052CC" />
-                </marker>
-                <marker id="ci-arr-restricted" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
-                  <path d="M0,1 L7,4 L0,7 Z" fill="#8993A4" />
-                </marker>
-              </defs>
-              <rect
-                x={0}
-                y={0}
-                width={layout.width}
-                height={layout.height}
-                rx={8}
-                fill="#FAFBFC"
-                stroke="#DFE1E6"
-                strokeWidth={1}
-              />
-
-              {layout.edges.map((edge) => {
-                const isSelected =
-                  effectiveSelection?.kind === "edge" && effectiveSelection.id === edge.id;
-                const isConnected =
-                  effectiveSelection?.kind === "node" &&
-                  (edge.from === effectiveSelection.id || edge.to === effectiveSelection.id);
-                const isRestricted = edge.linkLabel === "restricted";
-                const stroke = isSelected || isConnected ? "#0052CC" : isRestricted ? "#8993A4" : "#5E6C84";
-                const opacity = effectiveSelection && !isSelected && !isConnected ? 0.4 : 1;
-                const labelText = truncateText(edge.linkLabel, 18);
-                const pillW = Math.max(46, labelText.length * 6 + 12);
-                const marker =
-                  isSelected || isConnected
-                    ? "url(#ci-arr-active)"
-                    : isRestricted
-                      ? "url(#ci-arr-restricted)"
-                      : "url(#ci-arr)";
-
-                return (
-                  <g
-                    key={edge.id}
-                    onClick={() => setSelection({ kind: "edge", id: edge.id })}
-                    style={{ cursor: "pointer", opacity }}
-                  >
-                    <path d={edge.d} fill="none" stroke="transparent" strokeWidth={12} />
-                    <path
-                      d={edge.d}
-                      fill="none"
-                      stroke={stroke}
-                      strokeWidth={isSelected || isConnected ? 2 : 1.5}
-                      strokeDasharray={isRestricted ? "4 3" : undefined}
-                      markerEnd={marker}
-                    />
-                    <rect
-                      x={edge.labelX - pillW / 2}
-                      y={edge.labelY - 9}
-                      width={pillW}
-                      height={18}
-                      rx={9}
-                      fill={isSelected ? "#DEEBFF" : "#FFFFFF"}
-                      stroke={isSelected || isConnected ? "#4C9AFF" : "#DFE1E6"}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={edge.labelX}
-                      y={edge.labelY + 3.5}
-                      textAnchor="middle"
-                      fontFamily={FONT_SANS}
-                      fontSize={9.5}
-                      fontWeight={600}
-                      fill={isSelected || isConnected ? "#0747A6" : "#42526E"}
-                    >
-                      {labelText}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {layout.nodes.map((n) => {
-                const kindMeta = NODE_KIND_META[n.kind];
-                const statusMeta = NODE_STATUS_META[n.status];
-                const isSelected =
-                  effectiveSelection?.kind === "node" && effectiveSelection.id === n.id;
-                const isDimmed =
-                  effectiveSelection !== null &&
-                  connectedNodeIds.size > 0 &&
-                  !connectedNodeIds.has(n.id);
-                const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 24);
-                const subText = n.restricted
-                  ? `${n.suppressedCount ?? 1} hidden via asUser()`
-                  : truncateText(
-                      n.blockHash
-                        ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 8)}`
-                        : n.sourceId || n.hash?.slice(0, 12) || n.id,
-                      28,
-                    );
-                const badgeW = Math.max(44, statusMeta.label.length * 5.6 + 10);
-                const badgeX = n.x + n.width - badgeW - 8;
-                const badgeY = n.y + 8;
-
-                return (
-                  <g
-                    key={n.id}
-                    onClick={() => setSelection({ kind: "node", id: n.id })}
-                    style={{ cursor: "pointer", opacity: isDimmed ? 0.52 : 1 }}
-                  >
-                    <rect
-                      x={n.x}
-                      y={n.y}
-                      width={n.width}
-                      height={n.height}
-                      rx={6}
-                      fill={isSelected ? "#FFFFFF" : kindMeta.surface}
-                      stroke={isSelected ? "#0052CC" : kindMeta.border}
-                      strokeWidth={isSelected ? 2 : 1.2}
-                      strokeDasharray={n.restricted ? "5 3" : undefined}
-                    />
-                    <rect x={n.x} y={n.y} width={4} height={n.height} rx={2} fill={kindMeta.accent} />
-                    <text
-                      x={n.x + 12}
-                      y={n.y + 20}
-                      fontFamily={FONT_SANS}
-                      fontSize={9}
-                      fontWeight={700}
-                      fill={kindMeta.accent}
-                    >
-                      {kindMeta.label.toUpperCase()}
-                    </text>
-                    <rect
-                      x={badgeX}
-                      y={badgeY}
-                      width={badgeW}
-                      height={15}
-                      rx={7.5}
-                      fill={statusMeta.bg}
-                      stroke={statusMeta.border}
-                      strokeWidth={0.8}
-                    />
-                    <text
-                      x={badgeX + badgeW / 2}
-                      y={badgeY + 10.5}
-                      textAnchor="middle"
-                      fontFamily={FONT_SANS}
-                      fontSize={8.5}
-                      fontWeight={600}
-                      fill={statusMeta.fg}
-                    >
-                      {statusMeta.label}
-                    </text>
-                    <text
-                      x={n.x + 12}
-                      y={n.y + 42}
-                      fontFamily={FONT_SANS}
-                      fontSize={12}
-                      fontWeight={600}
-                      fill="#172B4D"
-                    >
-                      {displayLabel}
-                    </text>
-                    <text
-                      x={n.x + 12}
-                      y={n.y + 60}
-                      fontFamily={FONT_MONO}
-                      fontSize={9.5}
-                      fill="#5E6C84"
-                    >
-                      {subText}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
+              <ReactFlow
+                nodes={flowNodes}
+                edges={flowEdges}
+                nodeTypes={NODE_TYPES}
+                fitView
+                fitViewOptions={{ padding: 0.18 }}
+                nodesDraggable={false}
+                nodesConnectable={false}
+                proOptions={{ hideAttribution: true }}
+                onNodeClick={(_event, node) => setSelection({ kind: "node", id: node.id })}
+                onEdgeClick={(_event, edge) => setSelection({ kind: "edge", id: edge.id })}
+              >
+                <Background color="#DFE1E6" gap={18} size={1} />
+                <Controls showInteractive={false} />
+                <MiniMap
+                  pannable
+                  zoomable
+                  style={{ height: 76, width: 120 }}
+                  nodeColor={(node) => {
+                    const d = (node.data as ContextFlowNodeData | undefined)?.diagramNode;
+                    return d ? NODE_KIND_META[d.kind].accent : "#6B778C";
+                  }}
+                />
+              </ReactFlow>
+            </div>
 
             <div style={styles.legend} aria-label="Status legend">
               {(Object.keys(NODE_STATUS_META) as DiagramNodeStatus[]).map((status) => (
@@ -460,6 +568,9 @@ export function CausalTracer(props: CausalTracerProps) {
                     <div style={styles.fieldLabel}>Timestamp</div>
                     <div style={styles.fieldVal}>{selectedNode.updatedAt}</div>
                   </div>
+                )}
+                {selectedNode.blockDiffs && selectedNode.blockDiffs.length > 0 && (
+                  <BlockDiffViewer diffs={selectedNode.blockDiffs} />
                 )}
                 {safeHttpsUrl(selectedNode.url) && (
                   <a
@@ -627,6 +738,20 @@ export function SandboxPanel() {
           blockHash: n.hash,
           sectionPath: ["Acceptance criteria"],
           changeKind: result ? "requirementChanged" : undefined,
+          blockDiffs: result
+            ? [
+                {
+                  blockHash: n.hash,
+                  mode: "words",
+                  segments: [
+                    { status: "unchanged", value: "Access tokens must expire after " },
+                    { status: "removed", value: "60 minutes" },
+                    { status: "added", value: "15 minutes" },
+                    { status: "unchanged", value: " with strict rotation." },
+                  ],
+                },
+              ]
+            : undefined,
           updatedAt: n.updatedAt,
         };
       }),
@@ -931,8 +1056,10 @@ const styles: Record<string, React.CSSProperties> = {
     marginTop: 8,
   },
   detailPanel: {
-    flex: "0 1 210px",
-    minWidth: 190,
+    flex: "0 1 250px",
+    minWidth: 210,
+    maxHeight: 392,
+    overflowY: "auto",
     border: "1px solid #EBECF0",
     borderRadius: 6,
     background: "#FAFBFC",
@@ -940,6 +1067,40 @@ const styles: Record<string, React.CSSProperties> = {
     display: "flex",
     flexDirection: "column",
     gap: 6,
+  },
+  diffCard: {
+    border: "1px solid #DFE1E6",
+    borderRadius: 4,
+    background: "#FFFFFF",
+    padding: "6px 8px",
+  },
+  diffMeta: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    fontSize: 9.5,
+    color: "#6B778C",
+    marginBottom: 4,
+  },
+  diffBody: {
+    fontSize: 11,
+    lineHeight: 1.5,
+    color: "#172B4D",
+    whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
+  },
+  diffAdded: {
+    background: "#E3FCEF",
+    color: "#006644",
+    borderRadius: 2,
+    padding: "0 2px",
+  },
+  diffRemoved: {
+    background: "#FFEBE6",
+    color: "#BF2600",
+    textDecoration: "line-through",
+    borderRadius: 2,
+    padding: "0 2px",
   },
   detailRow: {
     display: "flex",

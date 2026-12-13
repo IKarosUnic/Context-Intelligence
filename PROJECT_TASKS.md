@@ -81,6 +81,20 @@ States: OPEN / IN PROGRESS / DELIVERED / INTEGRATED / BLOCKED.
 - Result: 315/315 tests, typecheck, backend build, and UI build all exit 0.
   `manifest.yml`, scopes, and deploy state untouched. Live browser: Not verified.
 
+## T-UX-LIBS-001 — MiniSearch BM25, block-level diff, and React Flow + Dagre graph
+
+- Owner: Antigravity. Status: DELIVERED + INTEGRATED 12 Dec 2026 (live browser acceptance pending owner).
+- Goal: Integrate MIT/BSD-3-Clause libraries (`minisearch`, `diff`, `@xyflow/react`,
+  `@dagrejs/dagre`) inside the Forge bundle while preserving the deterministic core,
+  P11 evidence suppression, and `asUser()` isolation.
+- Allowed files: `context-intelligence/package*.json`, `context-intelligence/src/core/{discovery,adfDiff,types,rules,panel}.ts`,
+  `context-intelligence/static/main-custom-ui/package*.json`,
+  `context-intelligence/static/main-custom-ui/src/shared/{context,exportContextDiagram,CausalPanel}.*`,
+  `context-intelligence/test/{discoveryAndContradictions,blockDiff}.test.ts`, `PROJECT_*` docs.
+- Result: 322/322 tests, typecheck, backend build, UI build (local CSS 15.19 kB),
+  and `forge lint --non-interactive` all pass with zero issues. `manifest.yml`,
+  scopes, and deploy state untouched. Live browser: Not verified.
+
 ## T-PHASEB-001 — Phase B quality & sufficiency (NOT AUTHORISED)
 
 - Owner: TBD by Antigravity/owner. Status: BLOCKED (no authorisation).

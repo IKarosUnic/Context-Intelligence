@@ -14,6 +14,7 @@
  */
 import type {
   BlastView,
+  BlockDiffView,
   CodeMatchView,
   GapView,
   IssueContextView,
@@ -45,6 +46,7 @@ export interface DiagramNode {
   blockHash?: string;
   sectionPath?: string[];
   changeKind?: string;
+  blockDiffs?: BlockDiffView[];
   updatedAt?: string;
   url?: string;
   restricted?: boolean;
@@ -349,6 +351,9 @@ export function buildContextDiagramFromIssue(data: IssueContextView): {
         hash,
         sectionPath: gap.section?.headingPath,
         changeKind: gap.section?.changeKind,
+        ...(gap.section?.blockDiffs && gap.section.blockDiffs.length > 0
+          ? { blockDiffs: gap.section.blockDiffs }
+          : {}),
         updatedAt: ev.sourceUpdatedAt || gap.detectedAt,
         url: safeHttpsUrl(ev.url),
       });
@@ -377,6 +382,9 @@ export function buildContextDiagramFromIssue(data: IssueContextView): {
         hash: blockHash,
         sectionPath: gap.section?.headingPath,
         changeKind: gap.section?.changeKind,
+        ...(gap.section?.blockDiffs && gap.section.blockDiffs.length > 0
+          ? { blockDiffs: gap.section.blockDiffs }
+          : {}),
         updatedAt: gap.detectedAt,
         url: parentUrl,
       });

@@ -41,7 +41,12 @@ export interface PanelGap {
   /** L6: verified block evidence (`sourceId#blockHash`), no record behind it. */
   blockEvidenceIds?: string[];
   /** L6: structural section that produced a requirementChange gap. */
-  section?: { sectionId: string; headingPath: string[]; changeKind: string };
+  section?: {
+    sectionId: string;
+    headingPath: string[];
+    changeKind: string;
+    blockDiffs?: import("./adfDiff").BlockDiffDetail[];
+  };
 }
 
 export interface IssueContextResponse {
@@ -210,6 +215,9 @@ export function buildIssueContextResponse(input: BuildIssueContextInput): IssueC
               sectionId: gap.sectionId,
               headingPath: [...gap.headingPath],
               changeKind: gap.changeKind,
+              ...(gap.blockDiffs && gap.blockDiffs.length > 0
+                ? { blockDiffs: gap.blockDiffs }
+                : {}),
             },
           }),
     });

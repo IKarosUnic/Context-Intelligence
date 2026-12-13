@@ -2,6 +2,17 @@
 
 Run from `context-intelligence/`. Labels: Tested / Not verified.
 
+## MiniSearch BM25 + Block Diff + React Flow / Dagre (12 Dec 2026, Antigravity)
+
+| Command | Result |
+| --- | --- |
+| `npm test` | 322 tests, 322 pass, 0 fail |
+| `npm run typecheck` | exit 0 |
+| `npm run build:backend` | exit 0 |
+| `npm --prefix static/main-custom-ui run build` | exit 0 (built in 1.85s, local CSS `context-CmSp3Wkr.css` 15.19 kB) |
+| `forge lint --non-interactive` | No issues found |
+| CJS smoke (`require('./dist/core/discovery.js')`, `adfDiff.js`) | `CJS OK: function function` |
+
 ## Editorial Causal Graph + Workflow + Export (12 Dec 2026, Antigravity)
 
 | Command | Result |
@@ -35,5 +46,4 @@ Run from `context-intelligence/`. Labels: Tested / Not verified.
 
 ## Graphify
 
-`graphify-out/graph.json` was not regenerated in this block. Regenerate after
-review with `graphify . --code-only --no-cluster`.
+Updated via `graphify update .` (12 Dec 2026): 4001 nodes, 7608 edges, 260 communities.

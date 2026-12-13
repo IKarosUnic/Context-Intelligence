@@ -2,6 +2,21 @@
 
 Labels: Observed / Inferred / Implemented / Tested / Not verified.
 
+## MiniSearch BM25 + Block Diff + React Flow / Dagre (12 Dec 2026)
+
+- Observed: Installed licenses verified — `minisearch` 7.2.0 (MIT), `diff` 9.0.0
+  (BSD-3-Clause), `@types/diff` 7.0.2 (MIT), `@xyflow/react` 13.1.0 (MIT),
+  `@dagrejs/dagre` 3.1.5 (MIT), `@types/dagre` 0.7.54 (MIT).
+- Implemented: BM25 + fuzzy discovery index in `src/core/discovery.ts` (ephemeral,
+  built only from `asUser()`-verified candidates); `diffWords`/`diffLines` block
+  diffs in `src/core/adfDiff.ts` propagated strictly through P11-verified gaps;
+  interactive `@xyflow/react` + `@dagrejs/dagre` causal graph with `<Controls>`,
+  `<MiniMap>`, visual red/green diff panel, and local bundled CSS in `CausalPanel.tsx`.
+- Tested: 322/322 tests pass; typecheck, backend build, UI build, CJS smoke check,
+  and `forge lint --non-interactive` (No issues found) all pass. Built `panel.html`
+  and `global.html` reference only local `./assets/...` files (Forge CSP-safe).
+- Not verified: live Atlassian browser rendering/interaction of the updated UI.
+
 ## P1 block (12 Dec 2026)
 
 - Observed: `forge whoami` is logged in as the owner in this session; the two

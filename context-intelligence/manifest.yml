@@ -22,7 +22,7 @@ app:
     confluence:
       required: false
   licensing:
-    enabled: false
+    enabled: true
   runtime:
     name: nodejs24.x
     memoryMB: 256

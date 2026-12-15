@@ -327,7 +327,7 @@ export function ContextPanel() {
       })
       .slice(0, 10);
     if (criteria.length === 0) {
-      setAcMessage("No hay requisitos verificados pendientes para sincronizar.");
+      setAcMessage("No pending verified requirements to sync.");
       return;
     }
     const evidenceIds = [
@@ -349,13 +349,13 @@ export function ContextPanel() {
         evidenceIds,
       });
       if (!result.ok) {
-        setAcMessage(`Preview rechazado: ${result.reason ?? "READ_FAILED"}.`);
+        setAcMessage(`Preview rejected: ${result.reason ?? "READ_FAILED"}.`);
         setAcPending(null);
         return;
       }
       setAcPending({ criteria, evidenceIds, operationKey, result });
     } catch {
-      setAcMessage("No se pudo generar la vista previa de Acceptance Criteria.");
+      setAcMessage("Could not generate Acceptance Criteria preview.");
     } finally {
       setAcBusy(false);
     }
@@ -375,14 +375,14 @@ export function ContextPanel() {
       setAcMessage(
         res.ok
           ? res.idempotent
-            ? "Esta sincronización ya se había aplicado."
-            : "Acceptance Criteria actualizado en Jira."
+            ? "This sync had already been applied."
+            : "Acceptance Criteria updated in Jira."
           : `Error: ${res.reason ?? "WRITE_FAILED"}.`,
       );
       setAcPending(null);
       if (res.ok) checkAgain();
     } catch {
-      setAcMessage("No se pudo actualizar la descripción en Jira.");
+      setAcMessage("Could not update the description in Jira.");
     } finally {
       setAcBusy(false);
     }
@@ -423,12 +423,12 @@ export function ContextPanel() {
         setSyncMessage(
           res.ok
             ? res.idempotent
-              ? "Esta nota de implementación ya estaba publicada en Jira."
-              : "Comentario de sincronización publicado en Jira vía asUser()."
-            : `Error al publicar en Jira: ${res.reason ?? "WRITE_FAILED"}.`,
+              ? "This implementation note was already published in Jira."
+              : "Sync comment published in Jira via asUser()."
+            : `Failed to publish to Jira: ${res.reason ?? "WRITE_FAILED"}.`,
         );
       } catch {
-        setSyncMessage("No se pudo publicar la nota de implementación en Jira.");
+        setSyncMessage("Could not publish the implementation note in Jira.");
       } finally {
         setSyncBusy(false);
       }
@@ -450,7 +450,7 @@ export function ContextPanel() {
           evidenceIds: proposal.jiraProposal.evidenceIds,
         });
         if (!result.ok) {
-          setAcMessage(`Preview rechazado: ${result.reason ?? "READ_FAILED"}.`);
+          setAcMessage(`Preview rejected: ${result.reason ?? "READ_FAILED"}.`);
           return;
         }
         setAcPending({
@@ -460,7 +460,7 @@ export function ContextPanel() {
           result,
         });
       } catch {
-        setAcMessage("No se pudo previsualizar la actualización de Acceptance Criteria.");
+        setAcMessage("Could not preview the Acceptance Criteria update.");
       } finally {
         setAcBusy(false);
       }
@@ -498,7 +498,7 @@ export function ContextPanel() {
           result,
         });
       } catch {
-        setSyncMessage("No se pudo generar la vista previa de Confluence.");
+        setSyncMessage("Could not generate Confluence preview.");
       } finally {
         setSyncBusy(false);
       }
@@ -521,14 +521,14 @@ export function ContextPanel() {
       setSyncMessage(
         res.ok
           ? res.idempotent
-            ? "Este parche de Confluence ya estaba aplicado."
-            : `Confluence page:${syncPatchPending.pageId} actualizado a v${res.versionNumber ?? "?"}.`
-          : `Parche rechazado: ${res.reason ?? "WRITE_FAILED"}.`,
+            ? "This Confluence patch had already been applied."
+            : `Confluence page:${syncPatchPending.pageId} updated to v${res.versionNumber ?? "?"}.`
+          : `Patch rejected: ${res.reason ?? "WRITE_FAILED"}.`,
       );
       setSyncPatchPending(null);
       if (res.ok) checkAgain();
     } catch {
-      setSyncMessage("No se pudo actualizar la página en Confluence.");
+      setSyncMessage("Could not update the Confluence page.");
     } finally {
       setSyncBusy(false);
     }
@@ -563,14 +563,14 @@ export function ContextPanel() {
         >
           <div>
             <h1 style={styles.h1}>
-              Mapa Causal y Diff{data?.issue?.key ? ` — ${data.issue.key}` : ""}
+              Causal Map & Diff{data?.issue?.key ? ` — ${data.issue.key}` : ""}
             </h1>
             <p style={{ ...styles.sub, margin: "2px 0 0 0" }}>
-              Solo fuentes accesibles para ti (asUser). Selecciona cualquier nodo para inspeccionar evidencia y diff visual.
+              Only sources accessible to you (asUser). Select any node to inspect evidence and visual diff.
             </p>
           </div>
           <span
-            aria-label="Aislamiento de permisos"
+            aria-label="Permission isolation"
             style={{
               fontSize: 10.5,
               fontWeight: 600,
@@ -582,10 +582,10 @@ export function ContextPanel() {
               whiteSpace: "nowrap",
             }}
           >
-            Solo fuentes accesibles para ti (asUser)
+            Only sources accessible to you (asUser)
           </span>
         </div>
-        {loading && <p style={styles.state}>Cargando mapa causal…</p>}
+        {loading && <p style={styles.state}>Loading causal map…</p>}
         {!loading && error && <p style={styles.bad}>{error}</p>}
         {!loading && data && (
           <CausalTracer
@@ -613,7 +613,7 @@ export function ContextPanel() {
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
         <h1 style={styles.h1}>Context Intelligence</h1>
         <span
-          aria-label="Aislamiento de permisos"
+          aria-label="Permission isolation"
           style={{
             fontSize: 10.5,
             fontWeight: 600,
@@ -625,11 +625,11 @@ export function ContextPanel() {
             whiteSpace: "nowrap",
           }}
         >
-          Solo fuentes accesibles para ti (asUser)
+          Only sources accessible to you (asUser)
         </span>
       </div>
       <p style={styles.sub}>
-        Solo lectura por defecto. Jira y Confluence cambian únicamente cuando confirmas una acción.
+        Read-only by default. Jira and Confluence change only when you confirm an action.
       </p>
 
       {loading && <p style={styles.state}>Checking context…</p>}
@@ -761,7 +761,7 @@ export function ContextPanel() {
                 }}
                 onClick={openCausalModal}
               >
-                Abrir Mapa Causal y Diff (Pantalla Completa)
+                Open Causal Map & Diff (Fullscreen)
               </button>
               <button
                 type="button"
@@ -769,7 +769,7 @@ export function ContextPanel() {
                 disabled={acBusy || data.gaps.length === 0}
                 onClick={() => void handlePreviewAcSync()}
               >
-                Sincronizar Acceptance Criteria
+                Sync Acceptance Criteria
               </button>
               <button
                 type="button"
@@ -779,13 +779,13 @@ export function ContextPanel() {
                   if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
                 }}
               >
-                Parchear Confluence
+                Patch Confluence
               </button>
               <button type="button" style={styles.button} onClick={handleCopyPrBrief}>
-                Copiar PR Brief
+                Copy PR Brief
               </button>
               <button type="button" style={styles.button} onClick={checkAgain}>
-                Actualizar
+                Refresh
               </button>
             </div>
             {prBriefStatus && <p style={styles.note}>{prBriefStatus}</p>}
@@ -819,7 +819,7 @@ export function ContextPanel() {
                 }}
               >
                 <strong style={{ fontSize: 12, color: "#172B4D" }}>
-                  Vista previa — Acceptance Criteria (nada enviado aún)
+                  Preview — Acceptance Criteria (nothing sent yet)
                 </strong>
                 {acPending.result.diffSegments ? (
                   <div style={{ fontSize: 11, lineHeight: 1.5, marginTop: 6, whiteSpace: "pre-wrap" }}>
@@ -853,10 +853,10 @@ export function ContextPanel() {
                       borderColor: "#0052CC",
                     }}
                   >
-                    Confirmar y actualizar Jira
+                    Confirm & update Jira
                   </button>
                   <button type="button" style={styles.button} disabled={acBusy} onClick={() => setAcPending(null)}>
-                    Cancelar
+                    Cancel
                   </button>
                 </div>
               </div>
@@ -867,11 +867,11 @@ export function ContextPanel() {
           {data.pendingSyncProposals && data.pendingSyncProposals.length > 0 && (
             <section style={styles.card} aria-label="Pending implementation sync proposals">
               <strong style={styles.stateLabel}>
-                Propuestas post-código (pendientes de tu aprobación)
+                Post-code sync proposals (pending your approval)
               </strong>
               <p style={styles.note}>
-                Enviadas por agentes externos vía MCP. Nada se escribe en Jira ni Confluence hasta
-                que lo confirmes.
+                Submitted by external agents via MCP. Nothing is written to Jira or Confluence until
+                you confirm.
               </p>
               {data.pendingSyncProposals.map((prop) => (
                 <div
@@ -892,10 +892,10 @@ export function ContextPanel() {
                     {prop.fileValidation.verifiedFiles.length > 0
                       ? prop.fileValidation.verifiedFiles.map((f) => f.path).join(", ")
                       : prop.fileValidation.indexAvailable
-                        ? "sin coincidencias en el índice"
-                        : "índice no cargado"}
+                        ? "no matches in index"
+                        : "index not loaded"}
                     {prop.fileValidation.unindexedFiles.length > 0
-                      ? ` · Sin indexar: ${prop.fileValidation.unindexedFiles.join(", ")}`
+                      ? ` · Unindexed: ${prop.fileValidation.unindexedFiles.join(", ")}`
                       : ""}
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
@@ -905,7 +905,7 @@ export function ContextPanel() {
                       disabled={syncBusy}
                       onClick={() => void handleApplyProposalNote(prop)}
                     >
-                      Aprobar y comentar Jira
+                      Approve & comment Jira
                     </button>
                     <button
                       type="button"
@@ -913,7 +913,7 @@ export function ContextPanel() {
                       disabled={syncBusy || acBusy}
                       onClick={() => void handlePreviewProposalAc(prop)}
                     >
-                      Preview AC en Jira…
+                      Preview AC in Jira…
                     </button>
                     {prop.confluenceProposals.map((cp, idx) => (
                       <button
@@ -932,7 +932,7 @@ export function ContextPanel() {
                       disabled={syncBusy}
                       onClick={() => void handleDismissProposal(prop.proposalId)}
                     >
-                      Descartar
+                      Dismiss
                     </button>
                   </div>
                 </div>
@@ -949,7 +949,7 @@ export function ContextPanel() {
                   }}
                 >
                   <strong style={{ fontSize: 12, color: "#172B4D" }}>
-                    Vista previa Confluence page:{syncPatchPending.pageId} (v
+                    Preview Confluence page:{syncPatchPending.pageId} (v
                     {syncPatchPending.result.versionNumber ?? "?"})
                   </strong>
                   {syncPatchPending.result.diffSegments && (
@@ -982,7 +982,7 @@ export function ContextPanel() {
                         borderColor: "#0052CC",
                       }}
                     >
-                      Confirmar y parchear Confluence
+                      Confirm & patch Confluence
                     </button>
                     <button
                       type="button"
@@ -990,7 +990,7 @@ export function ContextPanel() {
                       disabled={syncBusy}
                       onClick={() => setSyncPatchPending(null)}
                     >
-                      Cancelar
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -1000,7 +1000,7 @@ export function ContextPanel() {
           )}
           {role === "qa" && (
             <section
-              aria-label="Traspaso QA"
+              aria-label="QA Handoff"
               style={{
                 border: "1.5px solid #4C9AFF",
                 borderRadius: 8,
@@ -1012,11 +1012,11 @@ export function ContextPanel() {
               }}
             >
               <strong style={{ fontSize: 13.5, color: "#0747A6" }}>
-                Traspaso QA — Criterios a verificar antes de cerrar
+                QA Handoff — Criteria to verify before closing
               </strong>
               {data.gaps.filter((g) => g.section?.changeKind === "requirementChanged" || g.gapType === "outdatedDocument").length === 0 ? (
                 <p style={{ fontSize: 12, color: "#42526E", margin: "6px 0 0 0" }}>
-                  No hay requisitos modificados pendientes en esta revisión. Confirma la evidencia enlazada antes de cerrar el ticket.
+                  No pending requirement changes in this check. Confirm linked evidence before closing the issue.
                 </p>
               ) : (
                 <ul style={{ margin: "6px 0 0 0", paddingLeft: 18 }}>
@@ -1104,13 +1104,13 @@ export function ContextPanel() {
                     })
                   }
                 >
-                  Marcar como revisado
+                  Mark as reviewed
                 </button>
               </div>
               <p style={styles.text}>{gap.explanation}</p>
               {gap.section && (
                 <p style={styles.note} aria-label="Section change">
-                  Sección: {gap.section.headingPath.length === 0 ? "Cuerpo del documento" : gap.section.headingPath.join(" / ")}
+                  Section: {gap.section.headingPath.length === 0 ? "Document body" : gap.section.headingPath.join(" / ")}
                 </p>
               )}
               <ul style={styles.evidenceList}>
@@ -1125,7 +1125,7 @@ export function ContextPanel() {
                       {item.title ?? item.sourceId}
                     </a>
                     <div style={styles.meta}>
-                      {item.kind} · actualizado {item.sourceUpdatedAt}
+                      {item.kind} · updated {item.sourceUpdatedAt}
                       {item.snapshotVersion ? ` · v${item.snapshotVersion}` : ""}
                     </div>
                     {item.excerpt && <div style={styles.excerpt}>{item.excerpt}</div>}
@@ -1135,20 +1135,20 @@ export function ContextPanel() {
               {(gap.blockEvidenceIds ?? []).length > 0 && (
                 <details style={{ marginTop: 6, fontSize: 11, color: "#5E6C84" }}>
                   <summary style={{ cursor: "pointer" }}>
-                    Ver evidencia técnica ({(gap.blockEvidenceIds ?? []).length})
+                    View technical evidence ({(gap.blockEvidenceIds ?? []).length})
                   </summary>
                   <ul style={styles.evidenceList} aria-label="Verified block evidence">
                     {(gap.blockEvidenceIds ?? []).map((id) => (
                       <li key={id} style={styles.evidenceItem}>
                         <code style={styles.blockId}>{id}</code>
-                        <div style={styles.meta}>Hash verificado vía asUser()</div>
+                        <div style={styles.meta}>Verified hash via asUser()</div>
                       </li>
                     ))}
                   </ul>
                 </details>
               )}
               <p style={styles.note}>
-                Severidad {gap.severity.toUpperCase()} · detectado {gap.detectedAt}
+                Severity {gap.severity.toUpperCase()} · detected {gap.detectedAt}
               </p>
             </section>
           ))}

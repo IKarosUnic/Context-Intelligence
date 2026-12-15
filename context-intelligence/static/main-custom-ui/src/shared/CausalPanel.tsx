@@ -87,8 +87,8 @@ export function HumanBar(props: {
       <label style={{ fontSize: 12, color: "#42526E" }}>
         Density{" "}
         <select style={sel} value={props.density} onChange={(e) => props.setDensity(e.target.value)}>
-          <option value="brief-first">Resumen</option>
-          <option value="technical-full">Técnico</option>
+          <option value="brief-first">Summary</option>
+          <option value="technical-full">Technical</option>
         </select>
       </label>
       <label style={{ fontSize: 12, color: "#42526E" }}>
@@ -152,38 +152,38 @@ export function humanChangeLabel(raw?: string): string {
   switch (raw) {
     case "requirementChanged":
     case "requirementChange":
-      return "Requisito modificado en Confluence";
+      return "Requirement changed in Confluence";
     case "temporalDrift":
-      return "Deriva temporal detectada";
+      return "Temporal drift detected";
     case "contextChanged":
-      return "Contexto actualizado";
+      return "Context updated";
     case "contextAdded":
-      return "Nuevo contexto añadido";
+      return "New context added";
     case "cosmetic":
-      return "Cambio cosmético";
+      return "Cosmetic change";
     case "outdatedDocument":
-      return "Documento desactualizado";
+      return "Outdated document";
     case "missingDocument":
-      return "Especificación faltante";
+      return "Missing specification";
     case "brokenLink":
-      return "Enlace roto";
+      return "Broken link";
     case "closedDependency":
-      return "Dependencia cerrada";
+      return "Closed dependency";
     case "noOwner":
-      return "Sin responsable asignado";
+      return "No owner assigned";
     case "contradiction":
-      return "Contradicción normativa";
+      return "Normative contradiction";
     default:
-      return raw ? raw : "Actualización de contexto";
+      return raw ? raw : "Context update";
   }
 }
 
 export function shortEdgeLabel(raw: string): string {
   const lower = raw.toLowerCase();
-  if (lower.includes("contradic")) return "Contradice";
-  if (lower.includes("block") || lower.includes("broken") || lower.includes("closed")) return "Bloquea";
-  if (lower.includes("restrict")) return "Restringido";
-  if (lower.includes("impact") || lower.includes("downstream")) return "Impacta";
+  if (lower.includes("contradic")) return "Contradicts";
+  if (lower.includes("block") || lower.includes("broken") || lower.includes("closed")) return "Blocks";
+  if (lower.includes("restrict")) return "Restricted";
+  if (lower.includes("impact") || lower.includes("downstream")) return "Impacts";
   if (
     lower.includes("requirement") ||
     lower.includes("changed") ||
@@ -191,7 +191,7 @@ export function shortEdgeLabel(raw: string): string {
     lower.includes("drift") ||
     lower.includes("outdated")
   ) {
-    return "Cambio";
+    return "Changed";
   }
   return truncateText(raw, 12);
 }
@@ -212,9 +212,9 @@ const WHAT_IF_META: Record<
   WhatIfNodeRisk,
   { label: string; border: string; bg: string; fg: string }
 > = {
-  origin: { label: "Simulado", border: "#6554C0", bg: "#EAE6FF", fg: "#403294" },
-  drift_risk: { label: "Riesgo deriva", border: "#FF8B00", bg: "#FFFAE6", fg: "#974F0C" },
-  blocked_risk: { label: "Bloqueo", border: "#DE350B", bg: "#FFEBE6", fg: "#BF2600" },
+  origin: { label: "Simulated", border: "#6554C0", bg: "#EAE6FF", fg: "#403294" },
+  drift_risk: { label: "Drift risk", border: "#FF8B00", bg: "#FFFAE6", fg: "#974F0C" },
+  blocked_risk: { label: "Blocked", border: "#DE350B", bg: "#FFEBE6", fg: "#BF2600" },
 };
 
 function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
@@ -224,7 +224,7 @@ function ContextFlowNode({ data }: NodeProps<ContextFlowNodeType>) {
   const riskMeta = data.whatIfRisk ? WHAT_IF_META[data.whatIfRisk] : null;
   const displayLabel = n.restricted ? "Restricted source" : truncateText(n.label, 38);
   const subText = n.restricted
-    ? `${n.suppressedCount ?? 1} oculto(s) vía asUser()`
+    ? `${n.suppressedCount ?? 1} hidden via asUser()`
     : truncateText(
         n.blockHash
           ? `${n.sourceId ?? n.id}#${n.blockHash.slice(0, 6)}`
@@ -641,7 +641,7 @@ export function CausalTracer(props: CausalTracerProps) {
                 onClick={() => setViewMode("workflow")}
                 style={viewMode === "workflow" ? styles.segActive : styles.segIdle}
               >
-                Flujo Guiado
+                Guided Workflow
               </button>
               <button
                 type="button"
@@ -650,7 +650,7 @@ export function CausalTracer(props: CausalTracerProps) {
                 onClick={() => setViewMode("graph")}
                 style={viewMode === "graph" ? styles.segActive : styles.segIdle}
               >
-                Mapa Causal
+                Causal Map
               </button>
             </div>
           ) : (
@@ -665,7 +665,7 @@ export function CausalTracer(props: CausalTracerProps) {
                   color: "#FFFFFF",
                 }}
               >
-                Abrir Mapa Causal y Diff (Pantalla Completa)
+                Open Causal Map & Diff (Fullscreen)
               </button>
             )
           )}
@@ -697,7 +697,7 @@ export function CausalTracer(props: CausalTracerProps) {
                   : {}),
               }}
             >
-              Simular cambio
+              Simulate change
             </button>
           )}
           <button type="button" onClick={handleExport} style={styles.exportBtn}>
@@ -721,9 +721,9 @@ export function CausalTracer(props: CausalTracerProps) {
           }}
         >
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
-            <strong style={{ fontSize: 12, color: "#403294" }}>Simulador What-If:</strong>
+            <strong style={{ fontSize: 12, color: "#403294" }}>What-If Simulator:</strong>
             <select
-              aria-label="Nodo origen para simular cambio"
+              aria-label="Origin node for change simulation"
               value={whatIfOriginId ?? ""}
               onChange={(e) => setSelection({ kind: "node", id: e.target.value })}
               style={{
@@ -843,7 +843,7 @@ export function CausalTracer(props: CausalTracerProps) {
                 )}
                 {selectedNode.sectionPath && selectedNode.sectionPath.length > 0 && (
                   <div style={styles.detailField}>
-                    <div style={styles.fieldLabel}>Sección ADF</div>
+                    <div style={styles.fieldLabel}>ADF Section</div>
                     <div style={styles.fieldVal}>
                       {selectedNode.sectionPath.join(" / ")}
                       {selectedNode.changeKind ? ` · ${humanChangeLabel(selectedNode.changeKind)}` : ""}
@@ -936,7 +936,7 @@ export function CausalTracer(props: CausalTracerProps) {
                   {step.evidenceIds.length > 0 && (
                     <details style={styles.stepMeta}>
                       <summary style={{ cursor: "pointer" }}>
-                        Evidencia técnica ({step.evidenceIds.length})
+                        Technical evidence ({step.evidenceIds.length})
                       </summary>
                       <div style={{ marginTop: 4 }}>
                         <code style={styles.code}>{step.evidenceIds.join(", ")}</code>
@@ -945,7 +945,7 @@ export function CausalTracer(props: CausalTracerProps) {
                   )}
                   {step.codePaths && step.codePaths.length > 0 && (
                     <div style={styles.stepMeta}>
-                      Código: <code style={styles.code}>{step.codePaths.join(", ")}</code>
+                      Code: <code style={styles.code}>{step.codePaths.join(", ")}</code>
                     </div>
                   )}
                   {safeHttpsUrl(step.targetUrl) && (
@@ -1158,7 +1158,7 @@ export function SandboxPanel() {
             onClick={() => setResult(runSandboxSimulation(changedAt))}
             style={styles.exportBtn}
           >
-            Simular cambio en especificación
+            Simulate spec change
           </button>
         </div>
       </div>
@@ -1237,16 +1237,16 @@ export function BriefGroups(props: {
             </p>
             {section && (
               <p style={{ fontSize: 11, color: "#5E6C84", margin: "2px 0" }}>
-                Sección:{" "}
+                Section:{" "}
                 {section.headingPath.length === 0
-                  ? "Cuerpo del documento"
+                  ? "Document body"
                   : section.headingPath.join(" / ")}
               </p>
             )}
             {(it.evidenceIds.length > 0 || blockIds.length > 0) && (
               <details style={{ fontSize: 11, color: "#5E6C84", marginTop: 2 }}>
                 <summary style={{ cursor: "pointer" }}>
-                  Ver evidencia técnica ({Math.max(it.evidenceIds.length, blockIds.length)})
+                  View technical evidence ({Math.max(it.evidenceIds.length, blockIds.length)})
                 </summary>
                 <div style={{ marginTop: 4 }}>
                   <code style={styles.code}>

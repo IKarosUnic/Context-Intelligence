@@ -35,7 +35,7 @@ export default function App() {
       <RecoveryLine />
       {isEmptySite && (
         <section
-          aria-label="Inicio Rápido"
+          aria-label="Quick Start"
           style={{
             border: "1px solid #B3D4FF",
             borderRadius: 8,
@@ -44,14 +44,14 @@ export default function App() {
             background: "#F4F8FF",
           }}
         >
-          <strong style={{ fontSize: 15, color: "#0747A6" }}>Inicio Rápido</strong>
+          <strong style={{ fontSize: 15, color: "#0747A6" }}>Quick Start</strong>
           <p style={{ fontSize: 13, color: "#172B4D", margin: "6px 0 8px 0" }}>
-            Aún no hay issues indexados en este sitio. Para comenzar:
+            No issues have been indexed on this site yet. To get started:
           </p>
           <ol style={{ fontSize: 12.5, color: "#42526E", margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
-            <li>Abre cualquier ticket en Jira y expande el panel <strong>Context Intelligence</strong>.</li>
-            <li>Enlaza al menos una página de especificación en Confluence para activar la detección de deriva y contradicciones.</li>
-            <li>Opcional: pega tu índice de código Graphify abajo para obtener recomendaciones de módulos y <strong>PR Brief</strong>.</li>
+            <li>Open any Jira issue and expand the <strong>Context Intelligence</strong> panel.</li>
+            <li>Link at least one Confluence specification page to enable drift and contradiction detection.</li>
+            <li>Optional: paste your Graphify code index below to get module recommendations and a <strong>PR Brief</strong>.</li>
           </ol>
         </section>
       )}

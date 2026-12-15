@@ -83,13 +83,13 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
     try {
       const preview = await previewBatchSync(sourceId);
       if (!preview.ok) {
-        setBatchError(`No se pudo generar la vista previa (${preview.reason ?? "READ_FAILED"}).`);
+        setBatchError(`Could not generate preview (${preview.reason ?? "READ_FAILED"}).`);
         setBatchPreview(null);
         return;
       }
       setBatchPreview(preview);
     } catch {
-      setBatchError("Error al consultar los tickets afectados.");
+      setBatchError("Failed to query affected issues.");
       setBatchPreview(null);
     } finally {
       setBatchBusy(false);
@@ -106,11 +106,11 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
       const res = await applyBatchSync(batchPreview.sourceId, readyKeys);
       setBatchResult(res);
       if (!res.ok) {
-        setBatchError(`Error en la sincronización en cascada (${res.reason ?? "WRITE_FAILED"}).`);
+        setBatchError(`Cascade sync failed (${res.reason ?? "WRITE_FAILED"}).`);
       }
       setBatchPreview(null);
     } catch {
-      setBatchError("Error al aplicar las actualizaciones en Jira.");
+      setBatchError("Failed to apply updates in Jira.");
     } finally {
       setBatchBusy(false);
     }
@@ -193,7 +193,7 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
                           style={styles.button}
                           onClick={() => void handlePreviewBatch(pid)}
                         >
-                          Sincronizar tickets afectados ({pid})
+                          Sync affected issues ({pid})
                         </button>
                       ))}
                     </div>
@@ -218,7 +218,7 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
                       style={styles.button}
                       onClick={() => void handlePreviewBatch(val.trim())}
                     >
-                      Sincronizar tickets afectados
+                      Sync affected issues
                     </button>
                   </div>
                 );
@@ -229,23 +229,23 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
           {batchPreview && (
             <div style={styles.previewBox} aria-label="Batch sync preview">
               <strong style={{ fontSize: 12, color: "#172B4D" }}>
-                Vista previa en cascada — {batchPreview.sourceId} (nada enviado aún)
+                Cascade preview — {batchPreview.sourceId} (nothing sent yet)
               </strong>
               {batchPreview.suppressedCount > 0 && (
                 <p style={styles.note}>
-                  {batchPreview.suppressedCount} ticket(s) oculto(s) por permisos asUser().
+                  {batchPreview.suppressedCount} issue(s) hidden by asUser() permissions.
                 </p>
               )}
               {batchPreview.items.length === 0 && (
-                <p style={styles.state}>No hay tickets accesibles vinculados a esta página.</p>
+                <p style={styles.state}>No accessible issues linked to this page.</p>
               )}
               {batchPreview.items.map((item) => (
                 <div key={item.issueKey} style={{ marginTop: 6, fontSize: 12 }}>
                   <strong>{item.issueKey}</strong>:{" "}
                   {item.status === "ready" ? (
-                    <span style={{ color: "#006644" }}>Listo para actualizar</span>
+                    <span style={{ color: "#006644" }}>Ready to update</span>
                   ) : (
-                    <span style={{ color: "#5E6C84" }}>Omitido ({item.reason ?? "SKIPPED"})</span>
+                    <span style={{ color: "#5E6C84" }}>Skipped ({item.reason ?? "SKIPPED"})</span>
                   )}
                   {item.status === "ready" && item.diffSegments && (
                     <div style={{ fontSize: 11, whiteSpace: "pre-wrap", marginTop: 4 }}>
@@ -274,7 +274,7 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
                   style={styles.confirmBtn}
                   onClick={() => void handleConfirmBatch()}
                 >
-                  Confirmar y actualizar {batchPreview.items.filter((i) => i.status === "ready").length} tickets
+                  Confirm & update {batchPreview.items.filter((i) => i.status === "ready").length} issues
                 </button>
                 <button
                   type="button"
@@ -282,7 +282,7 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
                   style={styles.button}
                   onClick={() => setBatchPreview(null)}
                 >
-                  Cancelar
+                  Cancel
                 </button>
               </div>
             </div>
@@ -290,13 +290,13 @@ export function TeamRadar({ checkedAt, suppressedCount, perspective, projects, p
           {batchResult && (
             <div style={styles.previewBox} aria-label="Batch sync result">
               <strong style={{ fontSize: 12, color: "#172B4D" }}>
-                Resultado cascada ({batchResult.sourceId}): {batchResult.updated} actualizado(s), {batchResult.skipped} omitido(s)
-                {batchResult.suppressedCount > 0 ? `, ${batchResult.suppressedCount} oculto(s)` : ""}
+                Cascade result ({batchResult.sourceId}): {batchResult.updated} updated, {batchResult.skipped} skipped
+                {batchResult.suppressedCount > 0 ? `, ${batchResult.suppressedCount} hidden` : ""}
               </strong>
               <ul style={styles.gapList}>
                 {batchResult.results.map((r) => (
                   <li key={r.issueKey} style={styles.gapItem}>
-                    {r.issueKey}: {r.ok ? (r.idempotent ? "ya aplicado" : "actualizado") : `error (${r.reason ?? "FAILED"})`}
+                    {r.issueKey}: {r.ok ? (r.idempotent ? "already applied" : "updated") : `error (${r.reason ?? "FAILED"})`}
                   </li>
                 ))}
               </ul>

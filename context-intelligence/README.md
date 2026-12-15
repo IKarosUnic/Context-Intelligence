@@ -1,136 +1,98 @@
-# Context Intelligence (Forge app)
+# Context Intelligence (Atlassian Forge App)
 
-Proactive contextual intelligence layer for Atlassian software teams.
-Phase 0 documents (in the parent folder) are the architectural source of truth:
+**Context Intelligence** is a proactive contextual intelligence layer for software teams on Atlassian Forge. It connects Jira issues, Confluence specifications, and codebase context into a permission-isolated causal graph (`asUser()`), surfaces specification drift, normative contradictions, temporal drift, and blast radius, and exposes verified evidence to both human roles and AI agents via **Rovo** (`rovo:agent`) and **Atlassian MCP** (`rovo:mcp`).
 
-- `../PRODUCT_SPECIFICATION.md`
-- `../TECHNICAL_ARCHITECTURE.md`
-- `../ATLASSIAN_FEASIBILITY.md`
-- `../DATA_MODEL.md`
-- `../IMPLEMENTATION_ROADMAP.md`
+---
 
-## Current scope (Task 2, step 2.6)
+## Key Capabilities
 
-- Forge TypeScript backend. Resolvers: `getHealth`, `getIssueContext`,
-  `getImpactReport`.
-- React Custom UI (Vite): issue panel entry `panel.html`, global page entry
-  `global.html`.
-- Modules: `jira:issuePanel`, `jira:globalPage`, `function` (3), `trigger` (2).
-- Triggers: `avi:jira:{created,updated,deleted}:issue` and
-  `avi:confluence:{created,updated}:page`.
-- Scopes: `read:jira-work`, `read:confluence-content.summary`,
-  `read:page:confluence`, `storage:app`. No write scope, no search scope.
-- Read-only. The app never writes to Jira or Confluence.
-- The panel shows an assessment, a gap list with evidence, and the previous
-  check time. A source the user cannot read leaves no trace in the response.
+- **Deterministic, Evidence-First Core:** Pure TypeScript analysis in `src/core/` (ingestion, structural ADF/XHTML section diffing, MiniSearch BM25 discovery, contradiction & comment-decision mining, temporal drift, and multi-hop blast radius propagation). Every finding cites verified `sourceId#blockHash` evidence.
+- **Strict Permission Isolation (`asUser()`):** Sources the current user cannot read are never leaked (no title, ID, hash, or URL); restricted nodes appear only as neutral placeholders with suppressed counts.
+- **Jira Issue Panel (`jira:issuePanel`):**
+  - Readiness assessment (`needs_attention` / `ready` / `not_checked`) and pre-flight check.
+  - Role-adapted views (**Onboarding**, **Developer**, **Tech Lead**, **QA**, **PM**) with summary or technical density.
+  - Interactive **Causal Map & Diff** (`@xyflow/react` + `@dagrejs/dagre`), **Guided Workflow**, **What-If Simulator**, and self-contained CSP-safe HTML/SVG diagram export.
+  - **Discovery, Contradictions & Comment Decisions:** Finds unlinked Confluence pages, flags normative contradictions, and extracts decisions from Jira comments.
+  - **Human-Approved Write Actions:** Read-only by default; Jira/Confluence writes (Acceptance Criteria sync, Confluence section patch, comment decision promotion, guided subtask, brief comment) always show a diff/payload preview and require explicit user confirmation (`approved: true` + idempotent `operationKey`).
+- **Jira Global Page (`jira:globalPage`):**
+  - Site health, storage/DLQ recovery status, **Release & Coordination Radar** (with cascade batch-sync preview), **What-If Sandbox**, **Graphify Code Index** paste panel, and an interactive **Rovo / MCP Sandbox Console**.
+- **Rovo Agent & Atlassian MCP (`rovo:agent`, `rovo:mcp`):**
+  - Exposes 14 Forge `action` modules (read-only `GET` briefs/blast-radius/drift/diffs/handoffs + human-approved `CREATE`/`UPDATE` remediation actions) via Rovo (`Context Intelligence`) and Atlassian MCP (`ci-mcp-server`).
 
-Read-only storage: identifiers, hashes, versions, timestamps and excerpts up to
-500 characters. Signals expire after 30 days, impact reports after 90, audit rows
-after 180 (the expiry sweep is step 2.7; TTL support exists in the store API but
-is not applied yet).
+---
 
-Not yet: the hourly sweep and retention job (2.7), the global impact list (2.8),
-AI, Rovo, MCP, Teamwork Graph.
+## Forge Architecture & Scopes (`manifest.yml`)
 
-### Known limitation: Confluence page deletion
+- **Runtime:** `nodejs24.x` (`arm64`, 256 MB)
+- **Compatibility:** Cross-app installation (`jira: required`, `confluence: optional`) so Jira and Confluence share one installation and one KVS storage namespace.
+- **Modules:** `jira:issuePanel`, `jira:globalPage`, `function` (5), `trigger` (Jira issue created/updated/deleted + Confluence page created/updated), `scheduledTrigger` (hourly DLQ/retention sweep), `action` (14), `rovo:agent` (`ci-context-agent`), `rovo:mcp` (`ci-mcp-server`).
+- **Scopes:**
+  - `read:jira-work`, `read:jira-user`
+  - `read:confluence-content.summary`, `read:page:confluence`
+  - `write:jira-work`, `write:page:confluence` *(used only after explicit human confirmation via `asUser()`)*
+  - `storage:app`
 
-The trigger `avi:confluence:deleted:page` needs `write:confluence-content`, which
-is outside the read-only scope set. It is intentionally absent.
+---
 
-1. A page deletion does not produce a deletion-event impact report.
-2. The stored page row is not marked deleted at once.
-3. A later user-authorized page read that returns 404 can produce a broken-link
-   finding.
-4. An inaccessible page never reveals its identifier, title, URL or derived gap.
-5. No scheduled `asApp` read exists to compensate.
-6. This is a deliberate MVP limitation, not real-time deletion propagation.
+## Judge Setup & Testing Instructions
 
-A deleted Jira issue still uses `avi:jira:deleted:issue`: its gaps resolve, its
-rows and audit history stay, and the row is marked deleted.
+### 1. Install the App (Jira + Confluence)
 
-See `../TASK_2_FORGE_LINT_INVESTIGATION.md` and
-`../TASK_2_EVENT_REMOVAL_IMPLEMENTATION_REPORT.md`.
-
-## Two installs are required
-
-Forge storage is scoped per installation, so a Jira install and a Confluence
-install do not share rows. Install in both products on the same site. See
-`../TASK_2_CROSS_PRODUCT_STORAGE_DECISION.md`.
-
-## Verification status
-
-Local: 136 tests pass, typecheck and both builds pass. Live: **not verified**.
-`forge lint` and every deploy, install, trigger and permission check are blocked
-until a logged-in CLI is available. Do not read the local results as live
-behaviour. See `../TASK_2_STEP_2_6_REPORT.md`.
-
-## Prerequisites
-
-- Node.js `^24.22.1` for Forge CLI 16.x (the CLI rejects older 24.x builds).
-- Forge CLI: `npm install -g @forge/cli@16.1.0`
-- An Atlassian account with API token: run `forge login`.
-- A Jira Cloud site where you are a site admin (to install and grant scopes).
-
-## Register the app (one time)
-
-`manifest.yml` contains a placeholder `app.id`. The real ID is assigned when the app
-is registered under your Atlassian account. Run:
+Install via the **Forge sharing link** on an Atlassian Cloud site that has both **Jira** and **Confluence** (or via CLI):
 
 ```bash
-forge create context-intelligence   # in a scratch folder, then copy the assigned id
-```
-
-or register on first deploy from this folder after login. Then replace the placeholder in
-`manifest.yml`:
-
-```yaml
-app:
-  id: "ari:cloud:ecosystem::app/<assigned-uuid>"
-```
-
-## Build, lint, deploy, install
-
-```bash
-# from this folder (context-intelligence/)
-npm install
-npm test
-npm run typecheck
-
-cd static/main-custom-ui
-npm install
-npm run build        # produces build/panel.html + build/global.html
-cd ../..
-
-forge lint --non-interactive
-forge deploy
-# Task 2 needs both products. Each install has its own scope grant.
 forge install --site <your-site>.atlassian.net --product Jira
 forge install --site <your-site>.atlassian.net --product Confluence
 ```
 
-## Verify locally
+> Both Jira and Confluence installations are needed so Confluence page events (`avi:confluence:created:page`, `avi:confluence:updated:page`) and Jira issue events flow into the shared `storage:app` namespace.
+
+### 2. Test the Jira Issue Panel
+
+1. Create or open a **Confluence** page with clear requirements (e.g., headings like `## Acceptance criteria` and normative statements using `MUST` / `SHALL` / `NOT`).
+2. Create or open a **Jira** issue and link that Confluence page (via Jira's remote/Confluence page link).
+3. Open the **Context Intelligence** panel on the Jira issue:
+   - Inspect the readiness state, detected gaps, and verified `sourceId#blockHash` evidence.
+   - Switch **Role** (`Onboarding`, `Developer`, `Tech Lead`, `QA`, `PM`) and **Density** (`Summary` / `Technical`) to see role-adapted guidance.
+   - Click **Open Causal Map & Diff (Fullscreen)** to explore the interactive `@xyflow/react` causal graph, **Guided Workflow**, **What-If Simulator**, and **Export visual map**.
+4. **Test Drift & Diff Detection:** Edit a requirement on the linked Confluence page (e.g., change a `MUST` rule), then click **Refresh** in the Jira issue panel. Expect a `Requirement changed in Confluence` finding with a red/green block diff.
+5. **Test Human-Approved Sync:** Click **Sync Acceptance Criteria** to preview the exact diff before confirming, then confirm to update the Jira issue's Acceptance Criteria section via `asUser()`.
+6. **Test Discovery & Comment Decisions:**
+   - Create an unlinked Confluence page mentioning the same topic and check the **Discovery** tab in the panel.
+   - Add a Jira comment that contradicts or extends the linked Confluence spec and check the **Comment decisions** tab to preview/promote it to Confluence.
+7. **Test Permission Isolation:** View the same Jira issue as a user who does **not** have permission to read the linked Confluence page. Expect restricted placeholders with zero leaked titles, IDs, hashes, or URLs.
+
+### 3. Test the Global Page (`Context Intelligence`)
+
+1. Open **Apps → Context Intelligence** in Jira.
+2. Review **Health**, **Recovery / DLQ Status**, and the **Release & Coordination Radar**.
+3. Use the **Sandbox** to simulate a spec change and inspect the **Causal Map** / **Guided Workflow**.
+4. Use the **Rovo / MCP Console** to run read-only tool payloads locally against demo data.
+
+### 4. Test Rovo Agent & Atlassian MCP
+
+1. Open **Rovo Chat** in Jira/Confluence and select the **Context Intelligence** agent (`ci-context-agent`).
+2. Ask: *"What changed in the linked specification page for PROJ-1?"* or *"Which pages look relevant but are not linked?"*
+3. Verify that the agent cites `sourceId#blockHash` evidence IDs and asks for explicit confirmation before calling any write action.
+4. Connect an MCP-compatible client to the site's **Atlassian MCP server** (`ci-mcp-server`) to invoke `get-issue-context-brief`, `analyze-blast-radius`, `detect-temporal-drift`, `explain-section-diff`, `get-agent-handoff-package`, or `propose-implementation-sync`.
+
+---
+
+## Local Development & Validation
 
 ```bash
-cd context-intelligence
-npm test            # 136 tests
-npm run typecheck
-npm run build:backend
-npm --prefix static/main-custom-ui run build
+# From context-intelligence/
+npm install
+npm test                                    # Unit, contract, fuzz, and E2E pipeline tests
+npm run typecheck                           # Strict TypeScript check (backend + Custom UI)
+npm run build:backend                       # Compile backend to dist/
+npm --prefix static/main-custom-ui run build # Build React Custom UI (panel.html + global.html)
+forge lint --non-interactive                # Validate manifest.yml and scopes
 ```
-
-## Verify live (not done yet)
-
-1. `forge lint --non-interactive`, then `forge deploy`, then both installs.
-2. Open an issue you can edit. Expect an assessment and at least one gap with a
-   working evidence link, or an honest "not checked" state.
-3. Edit the linked page, then reopen the issue. Expect the gap to reflect it.
-4. As a user without page access, expect no page title, id, url or excerpt.
-
-## Scripts
 
 | Script | Purpose |
 |---|---|
-| `npm test` | Backend contract tests (no Forge runtime needed) |
-| `npm run typecheck` | Strict TypeScript check, backend + frontend |
-| `npm run build:backend` | Compile backend to `dist/` |
-| `npm run lint:forge` | `forge lint` |
+| `npm test` | Backend unit, contract, fuzz, and E2E tests (Node test runner) |
+| `npm run typecheck` | Strict TypeScript check for backend and Custom UI |
+| `npm run build:backend` | Compile TypeScript backend to `dist/` |
+| `npm run lint:forge` | Run `forge lint --non-interactive` |

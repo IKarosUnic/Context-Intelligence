@@ -150,15 +150,15 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
       if (!result.ok) {
         setMessage(
           result.reason === "ALREADY_PRESENT"
-            ? "Esta decisión ya estaba insertada en Confluence."
-            : `Preview rechazado: ${result.reason ?? "READ_FAILED"}.`,
+            ? "This decision is already present in Confluence."
+            : `Preview rejected: ${result.reason ?? "READ_FAILED"}.`,
         );
         setPromotePending(null);
         return;
       }
       setPromotePending({ decision, operationKey, result });
     } catch {
-      setMessage("No se pudo generar la vista previa para promover la decisión.");
+      setMessage("Could not generate preview to promote the decision.");
     } finally {
       setBusy(false);
     }
@@ -178,16 +178,16 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
       setMessage(
         res.ok
           ? res.idempotent
-            ? "Esta decisión ya había sido promovida."
-            : `Decisión insertada en Confluence page:${promotePending.decision.targetPageId} (v${res.versionNumber ?? "?"}).`
+            ? "This decision had already been promoted."
+            : `Decision inserted into Confluence page:${promotePending.decision.targetPageId} (v${res.versionNumber ?? "?"}).`
           : res.reason === "ALREADY_PRESENT"
-            ? "Esta decisión ya estaba insertada en Confluence."
+            ? "This decision is already present in Confluence."
             : `Error: ${res.reason ?? "WRITE_FAILED"}.`,
       );
       setPromotePending(null);
       if (res.ok) setReloadKey((v) => v + 1);
     } catch {
-      setMessage("No se pudo insertar la decisión en Confluence.");
+      setMessage("Could not insert the decision into Confluence.");
     } finally {
       setBusy(false);
     }
@@ -323,7 +323,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
           style={tab === "decisions" ? styles.tabActive : styles.tab}
           onClick={() => setTab("decisions")}
         >
-          Decisiones en comentarios ({commentDecisions.length})
+          Comment decisions ({commentDecisions.length})
         </button>
       </div>
 
@@ -450,8 +450,8 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
             <>
               {commentDecisions.length === 0 && (
                 <p style={styles.state}>
-                  No se detectaron decisiones normativas en los comentarios accesibles.
-                  {typeof data.commentsRead === "number" ? ` (Comentarios leídos: ${data.commentsRead})` : ""}
+                  No normative decisions detected in accessible comments.
+                  {typeof data.commentsRead === "number" ? ` (Comments read: ${data.commentsRead})` : ""}
                 </p>
               )}
               {commentDecisions.map((dec) => (
@@ -467,13 +467,13 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                         color: dec.kind === "contradicts" ? "#BF2600" : "#0747A6",
                       }}
                     >
-                      {dec.kind === "contradicts" ? "Contradice" : "Amplía"}
+                      {dec.kind === "contradicts" ? "Contradicts" : "Extends"}
                     </span>
                     <strong style={{ fontSize: 12.5, color: "#172B4D" }}>{dec.subject}</strong>
                   </div>
                   <p style={styles.text}>{dec.text}</p>
                   <div style={styles.meta}>
-                    {dec.author ?? "usuario"} · {dec.createdAt} · Destino: {dec.targetPageSourceId}
+                    {dec.author ?? "user"} · {dec.createdAt} · Target: {dec.targetPageSourceId}
                     {dec.targetHeadingPath.length > 0 ? ` (${dec.targetHeadingPath.join(" / ")})` : ""}
                   </div>
                   <div style={{ marginTop: 4 }}>
@@ -486,7 +486,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                       disabled={busy}
                       onClick={() => void askPromoteDecision(dec)}
                     >
-                      Promover a Confluence…
+                      Promote to Confluence…
                     </button>
                   </div>
                 </article>
@@ -497,7 +497,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
           {promotePending && (
             <div style={styles.preview} aria-label="Promote comment decision preview">
               <strong style={styles.title}>
-                Vista previa — Promover decisión a page:{promotePending.decision.targetPageId} (nada enviado aún)
+                Preview — Promote decision to page:{promotePending.decision.targetPageId} (nothing sent yet)
               </strong>
               {promotePending.result.diffSegments ? (
                 <div style={{ fontSize: 11, lineHeight: 1.5, margin: "6px 0", whiteSpace: "pre-wrap" }}>
@@ -524,7 +524,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                   disabled={busy}
                   onClick={() => void confirmPromoteDecision()}
                 >
-                  Confirmar e insertar en Confluence
+                  Confirm & insert into Confluence
                 </button>
                 <button
                   type="button"
@@ -532,7 +532,7 @@ export function DiscoveryPanel({ issueKey }: { issueKey: string }) {
                   disabled={busy}
                   onClick={() => setPromotePending(null)}
                 >
-                  Cancelar
+                  Cancel
                 </button>
               </div>
             </div>
